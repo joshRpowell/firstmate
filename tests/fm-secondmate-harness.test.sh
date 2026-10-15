@@ -1504,6 +1504,57 @@ test_spawn_secondmate_claude_permission_mode_auto() {
   pass "C2b spawn: config/claude-permission-mode=auto reaches a Claude secondmate launch"
 }
 
+# config/secondmate-remote-control (bin/fm-spawn.sh header): presence adds
+# `--remote-control <id>` to a Claude secondmate launch, absence leaves the
+# launch unchanged, a non-claude secondmate never gets the flag, and the file
+# is the launching home's own choice, so it never reaches the mate's config.
+test_spawn_secondmate_claude_remote_control() {
+  local w sm launchlog launch out status
+  w="$TMP_ROOT/spawn-claude-remote-control"
+  sm="$w/sm"
+  launchlog="$w/launch.log"
+  mkdir -p "$w/home/config"
+  printf 'claude opus\n' > "$w/home/config/secondmate-harness"
+  : > "$w/home/config/secondmate-remote-control"
+  make_seeded_home "$sm" sm
+
+  out=$(spawn_secondmate_capture "$w" sm "$sm" "$launchlog" 2>&1); status=$?
+  expect_code 0 "$status" "claude secondmate spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(cat "$launchlog")
+  assert_contains "$launch" "claude --dangerously-skip-permissions $(sm_claude_add_dir "$w" sm)--remote-control 'sm' --settings '$(sm_claude_settings "$w" sm)' --model 'opus'" \
+    "remote-control: claude secondmate launch did not carry --remote-control named after the mate"
+  [ -e "$sm/config/secondmate-remote-control" ] \
+    && fail "remote-control: secondmate-remote-control leaked into the secondmate home"
+
+  w="$TMP_ROOT/spawn-claude-remote-control-absent"
+  sm="$w/sm"
+  launchlog="$w/launch.log"
+  mkdir -p "$w/home/config"
+  printf 'claude opus\n' > "$w/home/config/secondmate-harness"
+  make_seeded_home "$sm" sm
+  out=$(spawn_secondmate_capture "$w" sm "$sm" "$launchlog" 2>&1); status=$?
+  expect_code 0 "$status" "claude secondmate spawn without secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(cat "$launchlog")
+  assert_contains "$launch" "claude --dangerously-skip-permissions $(sm_claude_add_dir "$w" sm)--settings '$(sm_claude_settings "$w" sm)' --model 'opus'" \
+    "remote-control: absent file changed the claude secondmate launch"
+  assert_not_contains "$launch" "--remote-control" "remote-control: absent file must not add --remote-control"
+
+  w="$TMP_ROOT/spawn-codex-remote-control"
+  sm="$w/sm"
+  launchlog="$w/launch.log"
+  mkdir -p "$w/home/config"
+  printf 'codex\n' > "$w/home/config/secondmate-harness"
+  : > "$w/home/config/secondmate-remote-control"
+  make_seeded_home "$sm" sm
+  out=$(spawn_secondmate_capture "$w" sm "$sm" "$launchlog" 2>&1); status=$?
+  expect_code 0 "$status" "codex secondmate spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  [ "$(meta_field "$w/home/state/sm.meta" harness)" = codex ] || fail "remote-control: meta harness not codex"
+  launch=$(cat "$launchlog")
+  [ -n "$launch" ] || fail "remote-control: codex secondmate launch was not captured"
+  assert_not_contains "$launch" "--remote-control" "remote-control: a non-claude secondmate must not get --remote-control"
+  pass "config/secondmate-remote-control names Claude secondmate sessions only, and is not inherited"
+}
+
 # A second mate's steering inbox lives in the PARENT home's
 # state/<id>.inbox - outside the mate's own working directory - so an
 # auto-mode Claude Code (2.1.257+) parks on its one-time "Allow reads outside
@@ -2770,6 +2821,7 @@ test_bootstrap_sweep_defers_dispatch_on_stale_unignored_home
 test_bootstrap_sweep_materializes_and_inherits_memory_default
 test_backend_inheritance_present_and_absent
 test_spawn_secondmate_claude_permission_mode_auto
+test_spawn_secondmate_claude_remote_control
 test_spawn_secondmate_claude_grants_parent_inbox_dir
 test_claude_permission_mode_inheritance_present_and_absent
 test_presentation_inheritance_default_on_and_opt_out

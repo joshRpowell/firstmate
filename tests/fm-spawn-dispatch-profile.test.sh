@@ -2197,6 +2197,34 @@ test_claude_permission_mode_auto_reaches_scout_launch() {
   pass "config/claude-permission-mode=auto reaches scout launches too"
 }
 
+# config/secondmate-remote-control governs secondmate launches only: a ship or
+# scout Claude launch stays exactly what an absent file produces.
+test_secondmate_remote_control_skips_ship_and_scout() {
+  local rec id out status launch expected
+  id=rc-ship-z22
+  rec=$(make_spawn_case rc-ship claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/secondmate-remote-control"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude ship spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(cat "$LAUNCH_LOG")
+  expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
+  [ "$launch" = "$expected" ] || fail "secondmate-remote-control changed a ship launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
+
+  id=rc-scout-z23
+  rec=$(make_spawn_case rc-scout claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/secondmate-remote-control"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+  status=$?
+  expect_code 0 "$status" "claude scout spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(cat "$LAUNCH_LOG")
+  [ -n "$launch" ] || fail "scout launch was not captured"
+  assert_not_contains "$launch" "--remote-control" "secondmate-remote-control must not reach a scout launch"
+  pass "config/secondmate-remote-control leaves ship and scout Claude launches unchanged"
+}
+
 # A Claude worker's Firstmate channel files all live outside its worktree cwd
 # (launch record in state/operational-inbox, steers in state/<id>.inbox, brief
 # in data/<id>), and since Claude Code 2.1.257 the first file-tool read of
@@ -2330,6 +2358,7 @@ test_claude_omits_config_dir_prefix_when_unset
 test_claude_permission_mode_bypass_matches_absent_launch
 test_claude_permission_mode_auto_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
+test_secondmate_remote_control_skips_ship_and_scout
 test_claude_worker_launch_covers_task_channel_dirs
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata
 test_non_claude_harness_ignores_claude_permission_mode

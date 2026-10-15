@@ -878,6 +878,16 @@ Those inherited values are defaults and rules only; `fm-spawn` still permits a c
 
 `config/secondmate-harness` is not inherited because secondmates do not launch secondmates.
 
+### Show Claude secondmates in Remote Control
+
+The optional local, gitignored `config/secondmate-remote-control` makes every local Claude secondmate launch from this home, fresh spawn and every relaunch path alike, add Claude Code's `--remote-control <secondmate-id>` flag.
+Each mate's session then appears in Claude Code Remote Control under its own id, so it can be watched and steered from claude.ai or the mobile app.
+The file's presence is the whole setting and its content is ignored; an absent file leaves every launch unchanged.
+Ship and scout launches, raw launch commands, remote secondmate routes, and secondmates on any harness other than `claude` never get the flag, because Firstmate does not assume an equivalent for other runtimes.
+A change reaches each mate at its next spawn or relaunch.
+Like `config/secondmate-harness`, `config/secondmate-remote-control` is not inherited, because it governs only how this home launches its own secondmates.
+[`fm-spawn.sh`](../bin/fm-spawn.sh) owns the flag.
+
 ### Installed hooks and launch details
 
 For grok, `fm-spawn.sh` installs one firstmate-owned global turn-end hook under `$GROK_HOME/hooks/`, or `~/.grok/hooks/` when `GROK_HOME` is unset, and drops a per-task `.fm-grok-turnend` pointer in the worktree, with teardown removing the task token and pointer.
