@@ -4668,7 +4668,17 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   fi
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
-  spawn_send_text_line "$WT_TARGET" 'treehouse get'
+  # A secondmate home allocates from its own Treehouse root, never the pool the
+  # main home's clone of the same origin fills (fm_treehouse_home_root).
+  SPAWN_TREEHOUSE_ROOT=$(fm_treehouse_home_root "$FM_HOME" "$STATE") || {
+    echo "error: could not resolve this home's Treehouse root for $PROJ_ABS" >&2
+    exit 1
+  }
+  if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
+    spawn_send_text_line "$WT_TARGET" "treehouse get --root '${SPAWN_TREEHOUSE_ROOT//\'/\'\\\'\'}'"
+  else
+    spawn_send_text_line "$WT_TARGET" 'treehouse get'
+  fi
 
   # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
   # Target the stable window id, not the name: if the name is ever lost (e.g. an
@@ -4728,6 +4738,17 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   fi
 
   validate_spawn_worktree "treehouse get" "$T"
+  # Treehouse keys a pool by origin, so a pool another clone of that origin
+  # filled hands out that clone's worktrees; refuse rather than run the worker
+  # in a copy whose commits land in a different clone than the task's project.
+  wt_common=$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+    wt_common=$(cd "$wt_common" 2>/dev/null && pwd -P) || wt_common=
+  proj_common=$(git -C "$PROJ_ABS" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+    proj_common=$(cd "$proj_common" 2>/dev/null && pwd -P) || proj_common=
+  if [ -z "$wt_common" ] || [ "$wt_common" != "$proj_common" ]; then
+    echo "error: treehouse get yielded '$WT', which is not a worktree of the spawning project '$PROJ_ABS' (its repository is '${wt_common:-unresolved}', not '${proj_common:-unresolved}'); another clone of the same origin owns that pool; inspect window $T" >&2
+    exit 1
+  fi
 
   # Claim the pool slot for this task. The interactive `treehouse get` sent to
   # the pane above records only a process lease (Treehouse's durable
