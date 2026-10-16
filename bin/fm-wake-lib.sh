@@ -1568,17 +1568,26 @@ fm_treehouse_project_lock_path() {  # <project-dir>
 # clone of one origin would share a pool, and a secondmate spawn would be handed
 # a worktree of the main home's clone. The local root home (fm_firstmate_root_home)
 # prints nothing and keeps Treehouse's own default root exactly as before; every
-# other home gets <state-dir>/treehouse, so its pools hold only worktrees of its
-# own clones and leave with the home. Nothing else needs the root: `treehouse
-# return <path>` and fm_treehouse_pool_slot both resolve the pool from the slot
-# path itself, so a slot allocated before this split still returns to its pool.
-fm_treehouse_home_root() {  # <home> <state-dir>
-  local home=$1 state=$2 root
+# other home gets $HOME/.treehouse-homes/<parent basename>-<home basename>-<hash
+# of the home's real path>, so its pools hold only worktrees of its own clones and
+# two homes never share a key. The root deliberately sits outside the home: a
+# home is a firstmate checkout whose CLAUDE.md imports the supervisor AGENTS.md,
+# and a worktree below it would make every Claude worker there ask to load that
+# import as an external file. Nothing else needs the root: `treehouse return
+# <path>` and fm_treehouse_pool_slot both resolve the pool from the slot path
+# itself, so a slot allocated under an earlier root still returns to its pool.
+fm_treehouse_home_root() {  # <home>
+  local home=$1 root user_home hash name parent
   home=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P) || return 1
   root=$(fm_firstmate_root_home "$home") || return 1
   [ "$root" != "$home" ] || return 0
-  state=$(CDPATH='' cd -- "$state" 2>/dev/null && pwd -P) || return 1
-  printf '%s/treehouse\n' "$state"
+  case "${HOME:-}" in /*) ;; *) return 1 ;; esac
+  user_home=$(CDPATH='' cd -- "$HOME" 2>/dev/null && pwd -P) || return 1
+  hash=$(printf '%s' "$home" | git hash-object --stdin 2>/dev/null) || return 1
+  parent=${home%/*}
+  name="${parent##*/}-${home##*/}"
+  name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
+  printf '%s/.treehouse-homes/%s-%s\n' "$user_home" "$name" "${hash:0:12}"
 }
 
 # A Treehouse slot has the managed pool's fixed <pool>/<slot>/<repo> layout.

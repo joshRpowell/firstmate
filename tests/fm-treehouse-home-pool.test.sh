@@ -6,7 +6,7 @@
 # worktrees of the MAIN home's clone from the shared default pool.
 # These tests prove the main home keeps the default pool unchanged, a secondmate
 # home allocates from its own root, a worktree of another clone is refused at
-# spawn, and - against the real treehouse binary when installed - that each
+# spawn, the secondmate root sits outside every firstmate home, and - against the real treehouse binary when installed - that each
 # home's slot belongs to its own clone and teardown returns it to that pool.
 set -u
 
@@ -35,8 +35,11 @@ make_homes() {
   CASE_DIR=$(CDPATH='' cd -- "$case_dir" && pwd -P)
 }
 
-home_root() {  # <home>
-  FM_HOME=$1 bash -c '. "$1"; fm_treehouse_home_root "$2" "$2/state"' _ \
+# home_root <home> [user-home]: the user home defaults to the one
+# fm_test_run_spawn gives that home's spawns.
+home_root() {
+  mkdir -p "${2:-$1/user-home}"
+  HOME=${2:-$1/user-home} FM_HOME=$1 bash -c '. "$1"; fm_treehouse_home_root "$2"' _ \
     "$ROOT/bin/fm-wake-lib.sh" "$1"
 }
 
@@ -68,8 +71,10 @@ test_secondmate_home_gets_its_own_pool() {
   local out status root
   make_homes mate-own
   root=$(home_root "$CASE_DIR/mate") || fail "the secondmate home's Treehouse root did not resolve"
-  assert_equals "$CASE_DIR/mate/state/treehouse" "$root" \
-    "a secondmate home must allocate from its own Treehouse root"
+  case "$root" in
+    "$CASE_DIR/mate/user-home/.treehouse-homes/"?*) ;;
+    *) fail "a secondmate home must allocate from its own root under ~/.treehouse-homes: $root" ;;
+  esac
   git -C "$CASE_DIR/mate/projects/proj" worktree add -q --detach "$CASE_DIR/mate-slot" HEAD
   out=$(spawn_in "$CASE_DIR/mate" "$CASE_DIR/mate-slot" mate-own-r1)
   status=$?
@@ -95,6 +100,43 @@ test_worktree_of_another_clone_is_refused() {
   pass "a worktree of another clone of the same origin is refused at spawn"
 }
 
+test_secondmate_root_sits_outside_every_firstmate_home() {
+  local user_home root dir other_root
+  make_homes outside
+  user_home="$CASE_DIR/user-home"
+  # Each home is a firstmate checkout whose CLAUDE.md imports the supervisor AGENTS.md.
+  for dir in "$CASE_DIR/main" "$CASE_DIR/mate"; do
+    printf '@AGENTS.md\n' > "$dir/CLAUDE.md"
+    printf '# supervisor\n' > "$dir/AGENTS.md"
+    mkdir -p "$dir/.claude"
+  done
+  root=$(home_root "$CASE_DIR/mate" "$user_home") || fail "the secondmate home's Treehouse root did not resolve"
+  case "$root" in
+    "$user_home/.treehouse-homes/"?*) ;;
+    *) fail "the secondmate Treehouse root is not under the user's ~/.treehouse-homes: $root" ;;
+  esac
+  case "$root/" in
+    "$CASE_DIR/main/"*|"$CASE_DIR/mate/"*) fail "the secondmate Treehouse root sits inside a firstmate home: $root" ;;
+  esac
+  # Every ancestor below the user's home must be free of agent instructions.
+  dir=$root
+  while [ "$dir" != "$user_home" ]; do
+    for f in CLAUDE.md AGENTS.md .claude; do
+      [ ! -e "$dir/$f" ] || fail "the secondmate Treehouse root has an instruction-bearing ancestor: $dir/$f"
+    done
+    [ -e "$dir/.fm-secondmate-parent" ] && fail "the secondmate Treehouse root has a firstmate-home ancestor: $dir"
+    dir=$(dirname "$dir")
+  done
+  assert_equals "$root" "$(home_root "$CASE_DIR/mate" "$user_home")" \
+    "the secondmate Treehouse root must be stable across calls"
+  mkdir -p "$CASE_DIR/mate2/projects"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$CASE_DIR/main" \
+    > "$CASE_DIR/mate2/.fm-secondmate-parent"
+  other_root=$(home_root "$CASE_DIR/mate2" "$user_home") || fail "a second secondmate home's root did not resolve"
+  [ "$other_root" != "$root" ] || fail "two secondmate homes share one Treehouse root: $root"
+  pass "a secondmate Treehouse root is stable, per-home, and outside every firstmate home"
+}
+
 common_dir() {  # <path>
   (CDPATH='' cd -- "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" && pwd -P)
 }
@@ -106,7 +148,7 @@ slot_status() {  # <project> <slot> [root]
 }
 
 test_real_treehouse_pools_and_teardown_stay_per_home() {
-  local user_home root main_slot mate_slot out status fakebin
+  local user_home root legacy_root main_slot mate_slot legacy_slot out status fakebin
   if ! command -v treehouse >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
     echo "skip: treehouse or jq not installed; real per-home pool check not run"
     return 0
@@ -114,7 +156,8 @@ test_real_treehouse_pools_and_teardown_stay_per_home() {
   make_homes real
   user_home="$CASE_DIR/user-home"
   mkdir -p "$user_home"
-  root=$(home_root "$CASE_DIR/mate")
+  root=$(home_root "$CASE_DIR/mate" "$user_home")
+  legacy_root="$CASE_DIR/mate/state/treehouse"
   # Leasing selects the pool exactly as the spawn's interactive get does.
   main_slot=$(cd "$CASE_DIR/main/projects/proj" &&
     HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --lease --no-fetch 2>/dev/null) ||
@@ -122,6 +165,11 @@ test_real_treehouse_pools_and_teardown_stay_per_home() {
   mate_slot=$(cd "$CASE_DIR/mate/projects/proj" &&
     HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --root "$root" --lease --no-fetch 2>/dev/null) ||
     fail "the secondmate home could not lease from its own pool"
+  # A slot allocated under the earlier in-home root must still return to its pool.
+  legacy_slot=$(cd "$CASE_DIR/mate/projects/proj" &&
+    HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --root "$legacy_root" --lease --no-fetch 2>/dev/null) ||
+    fail "the secondmate home could not lease from the earlier in-home pool"
+  case "$legacy_slot" in "$legacy_root/"*) ;; *) fail "legacy slot left the in-home root: $legacy_slot" ;; esac
   case "$main_slot" in "$user_home/.treehouse/"*) ;; *) fail "main slot left the default pool: $main_slot" ;; esac
   case "$mate_slot" in "$root/"*) ;; *) fail "secondmate slot left its own root: $mate_slot" ;; esac
   assert_equals "$(common_dir "$CASE_DIR/mate/projects/proj")" "$(common_dir "$mate_slot")" \
@@ -149,6 +197,19 @@ test_real_treehouse_pools_and_teardown_stay_per_home() {
     "cleanup did not return the secondmate slot to its own pool"
   assert_equals leased "$(HOME="$user_home" slot_status "$CASE_DIR/main/projects/proj" "$main_slot")" \
     "cleanup of the secondmate task disturbed the main home's pool"
+
+  fm_write_meta "$CASE_DIR/mate/state/task-x2.meta" \
+    "window=firstmate:fm-task-x2" "endpoint_task_id=task-x2" "worktree=$legacy_slot" \
+    "project=$CASE_DIR/mate/projects/proj" "kind=ship" "mode=local-only" \
+    "spawn_gen=home-pool-task-x2"
+  out=$(HOME="$user_home" TREEHOUSE_ROOT='' FM_HOME="$CASE_DIR/mate" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$CASE_DIR/mate/state" FM_DATA_OVERRIDE="$CASE_DIR/mate/data" \
+    FM_CONFIG_OVERRIDE="$CASE_DIR/mate/config" PATH="$fakebin:$PATH" \
+    "$ROOT/bin/fm-teardown.sh" task-x2 2>&1)
+  status=$?
+  expect_code 0 "$status" "cleanup of a slot from the earlier in-home pool should succeed"$'\n'"$out"
+  assert_equals available "$(slot_status "$CASE_DIR/mate/projects/proj" "$legacy_slot" "$legacy_root")" \
+    "cleanup did not return a slot from the earlier in-home pool to that pool"
   (cd "$CASE_DIR/main/projects/proj" && HOME="$user_home" treehouse return --force "$main_slot" >/dev/null 2>&1) || true
   pass "real treehouse keeps each home's slots in its own clone's pool and cleanup returns them there"
 }
@@ -156,6 +217,7 @@ test_real_treehouse_pools_and_teardown_stay_per_home() {
 test_main_home_keeps_the_default_pool
 test_secondmate_home_gets_its_own_pool
 test_worktree_of_another_clone_is_refused
+test_secondmate_root_sits_outside_every_firstmate_home
 test_real_treehouse_pools_and_teardown_stay_per_home
 
 echo "# all fm-treehouse-home-pool tests passed"

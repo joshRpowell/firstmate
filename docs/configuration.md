@@ -91,7 +91,8 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
-- In a secondmate home only, that home's own Treehouse worktree pools under `state/treehouse/`, so its task worktrees always come from its own project clones (`fm_treehouse_home_root` in `bin/fm-wake-lib.sh`); the root home keeps Treehouse's default root.
+
+A secondmate home's own Treehouse worktree pools live outside the home, under `~/.treehouse-homes/<home key>/`, so a worker never inherits the home's own `CLAUDE.md`/`AGENTS.md` and its task worktrees always come from its own project clones (`fm_treehouse_home_root` in `bin/fm-wake-lib.sh`); the root home keeps Treehouse's default root.
 
 `config/` holds local gitignored operating choices, including explicit extension bindings under `config/extensions.d/`.
 

@@ -4670,7 +4670,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # A secondmate home allocates from its own Treehouse root, never the pool the
   # main home's clone of the same origin fills (fm_treehouse_home_root).
-  SPAWN_TREEHOUSE_ROOT=$(fm_treehouse_home_root "$FM_HOME" "$STATE") || {
+  SPAWN_TREEHOUSE_ROOT=$(fm_treehouse_home_root "$FM_HOME") || {
     echo "error: could not resolve this home's Treehouse root for $PROJ_ABS" >&2
     exit 1
   }
