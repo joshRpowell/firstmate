@@ -865,6 +865,41 @@ test_no_mistakes_origin_remote_allows() {
   pass "no-mistakes worktree with HEAD on origin is torn down (no regression)"
 }
 
+# The task scratch directory spawn exported as FM_SCRATCH is removed with the
+# task, while an equal task id's scratch owned by another home is left alone
+# with a warning that does not stop cleanup.
+test_teardown_removes_task_scratch() {
+  local case_dir rc scratch other owner
+  for owner in self other; do
+    case_dir=$(make_case "scratch-$owner")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit "$case_dir" "shippable work"
+    git -C "$case_dir/wt" push -q origin fm/task-x1
+    git -C "$case_dir/project" fetch -q origin
+    mkdir -p "$case_dir/user-home" "$case_dir/other-home"
+    other=$case_dir
+    [ "$owner" = self ] || other="$case_dir/other-home"
+    scratch=$(HOME="$case_dir/user-home" FM_HOME="$other" "$ROOT/bin/fm-scratch.sh" create task-x1) \
+      || fail "scratch-$owner: could not create the scratch fixture: $scratch"
+    printf 'copy\n' > "$scratch/big-copy"
+
+    set +e
+    HOME="$case_dir/user-home" FM_HOME="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "scratch-$owner: teardown should succeed: $(cat "$case_dir/stderr")"
+    if [ "$owner" = self ]; then
+      [ ! -e "$scratch" ] || fail "scratch-self: teardown left the task scratch directory"
+    else
+      [ -f "$scratch/big-copy" ] || fail "scratch-other: teardown removed another home's scratch directory"
+      grep -q 'scratch directory was left in place' "$case_dir/stderr" \
+        || fail "scratch-other: teardown did not warn about the retained scratch: $(cat "$case_dir/stderr")"
+    fi
+  done
+  pass "teardown removes its own task scratch and leaves another home's equal-id scratch with a warning"
+}
+
 test_no_mistakes_truly_unpushed_refuses() {
   local case_dir rc
   case_dir=$(make_case nm-unpushed)
@@ -5041,6 +5076,7 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_no_mistakes_origin_remote_allows
+test_teardown_removes_task_scratch
 test_no_mistakes_truly_unpushed_refuses
 test_local_only_force_overrides_unpushed
 test_secondmate_pr_registration_publishes_ready_line

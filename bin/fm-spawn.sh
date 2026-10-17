@@ -386,6 +386,24 @@
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
+# Per-project worker environment (config/spawn-env):
+#   Optional. Each line is `<project> <NAME>=<value>`, where <project> is the
+#   project directory's basename (the registry name) and NAME is a POSIX
+#   environment name; blank lines and lines beginning with # are ignored.
+#   Every ship and scout launch, fresh or relaunched, of a matching project
+#   exports each NAME with its value, in file order, where the literal token
+#   {worktree} expands to the task's isolated worktree path. Nothing else
+#   expands: the value is shell-quoted into the launch command, so it survives
+#   the launch-env-allowlist `env -i` wrapper. Secondmate launches are
+#   unaffected. A malformed line, an unknown {token}, or a name Firstmate sets
+#   itself (FM_*, GIT_CONFIG_*, GOTMPDIR, TRACEPARENT, LAVISH_AXI_HOST,
+#   COMPACT_ADVISER_DISABLE, DISABLE_AUTOUPDATER) refuses before any endpoint,
+#   worktree, or record exists. The file is not inherited into secondmate homes.
+# Task scratch (bin/fm-scratch.sh):
+#   Every ship and scout launch, fresh or relaunched, runs `fm-scratch.sh
+#   create <id>` and exports the printed private directory as FM_SCRATCH;
+#   that script's header owns the directory contract, and bin/fm-teardown.sh
+#   removes it. A refusal from the helper refuses the spawn.
 # Claude permission mode (config/claude-permission-mode):
 #   One token selecting the permission flag every claude launch (ship, scout,
 #   secondmate, and relaunch) carries. Absent or `bypass` keeps today's
@@ -666,6 +684,50 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     echo "error: config/launch-env-allowlist must contain one environment name per line, blank lines, or # comments" >&2
     exit 1
   fi
+fi
+# config/spawn-env (header above): validated whole before any mutation; the
+# lines matching this task's project are rendered into the launch command once
+# the worktree path is known.
+if ! SPAWN_ENV_PRESENT=$(fm_config_source_present "$CONFIG/spawn-env"); then
+  exit 1
+fi
+SPAWN_ENV_PROJECTS=()
+SPAWN_ENV_NAMES=()
+SPAWN_ENV_VALUES=()
+if [ "$SPAWN_ENV_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/spawn-env" ] || [ ! -r "$CONFIG/spawn-env" ]; then
+    echo "error: config/spawn-env must be a readable regular file" >&2
+    exit 1
+  fi
+  spawn_env_lineno=0
+  while IFS= read -r spawn_env_line || [ -n "$spawn_env_line" ]; do
+    spawn_env_lineno=$((spawn_env_lineno + 1))
+    case "$spawn_env_line" in '' | '#'*) continue ;; esac
+    spawn_env_project=${spawn_env_line%% *}
+    spawn_env_assign=${spawn_env_line#* }
+    spawn_env_name=${spawn_env_assign%%=*}
+    spawn_env_value=${spawn_env_assign#*=}
+    if [ "$spawn_env_project" = "$spawn_env_line" ] || [ -z "$spawn_env_project" ] ||
+      [ "$spawn_env_name" = "$spawn_env_assign" ] ||
+      ! [[ "$spawn_env_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "error: config/spawn-env line $spawn_env_lineno must read '<project> <NAME>=<value>'" >&2
+      exit 1
+    fi
+    case "$spawn_env_name" in
+    FM_* | GIT_CONFIG_* | GOTMPDIR | TRACEPARENT | LAVISH_AXI_HOST | COMPACT_ADVISER_DISABLE | DISABLE_AUTOUPDATER)
+      echo "error: config/spawn-env line $spawn_env_lineno sets $spawn_env_name, which Firstmate sets itself" >&2
+      exit 1
+      ;;
+    esac
+    spawn_env_rest=${spawn_env_value//\{worktree\}/}
+    if [[ "$spawn_env_rest" =~ \{[A-Za-z_]+\} ]]; then
+      echo "error: config/spawn-env line $spawn_env_lineno uses ${BASH_REMATCH[0]}; the only token is {worktree}" >&2
+      exit 1
+    fi
+    SPAWN_ENV_PROJECTS+=("$spawn_env_project")
+    SPAWN_ENV_NAMES+=("$spawn_env_name")
+    SPAWN_ENV_VALUES+=("$spawn_env_value")
+  done <"$CONFIG/spawn-env"
 fi
 # config/claude-permission-mode (header above): resolved once per spawn or
 # relaunch, before any mutation, so a malformed file refuses instead of
@@ -4849,6 +4911,15 @@ if ! (umask 077 && mkdir "$TASK_TMP") 2>/dev/null; then
   fi
 fi
 mkdir -p "$TASK_TMP/gotmp"
+# Task scratch (header above): ship and scout workers get a private scratch
+# directory on persistent disk, exported as FM_SCRATCH below.
+TASK_SCRATCH=
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  TASK_SCRATCH=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-scratch.sh" create "$ID") || {
+    echo "error: $ID cannot launch: its task scratch directory could not be created (see the refusal above)" >&2
+    exit 1
+  }
+fi
 
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
@@ -5817,6 +5888,20 @@ fi
 # kill switch below it is an export statement, so it survives a compound raw
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
+# Task scratch and config/spawn-env (header above) ride the same export
+# channel. Prepending in reverse file order leaves the exports in file order.
+if [ -n "$TASK_SCRATCH" ]; then
+  LAUNCH="export FM_SCRATCH=$(shell_quote "$TASK_SCRATCH"); $LAUNCH"
+fi
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  spawn_env_i=${#SPAWN_ENV_NAMES[@]}
+  while [ "$spawn_env_i" -gt 0 ]; do
+    spawn_env_i=$((spawn_env_i - 1))
+    [ "${SPAWN_ENV_PROJECTS[$spawn_env_i]}" = "$(basename "$PROJ_ABS")" ] || continue
+    spawn_env_value=${SPAWN_ENV_VALUES[$spawn_env_i]//\{worktree\}/"$WT"}
+    LAUNCH="export ${SPAWN_ENV_NAMES[$spawn_env_i]}=$(shell_quote "$spawn_env_value"); $LAUNCH"
+  done
+fi
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's

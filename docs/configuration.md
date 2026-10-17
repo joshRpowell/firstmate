@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session), and the [per-project worker environment](#per-project-worker-environment-configspawn-env) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), and [startup memory budget](#startup-memory-budget-configstartup-memory-budget) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -1155,6 +1155,24 @@ A repository whose config sets `core.hooksPath` to the empty string runs no proj
 When stripping is enabled, the hooks directory is read-only, so a hook manager run inside a fleet pane (lefthook's npm postinstall, `pre-commit install`) fails instead of displacing the strip; install a project's hooks from outside the pane, where the wrappers chain them.
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
+
+## Per-project worker environment (config/spawn-env)
+
+The optional local, gitignored `config/spawn-env` sets environment variables for every worker and scout Firstmate launches for a named project, on a fresh spawn and on a relaunch alike.
+Use it when a project's own tools locate their checkout through an environment variable, so a worker's tools resolve to its isolated task copy rather than another clone of the same repository.
+Each line reads `<project> <NAME>=<value>`, where `<project>` is the project directory's name as registered in `data/projects.md`; blank lines and lines beginning with `#` are ignored.
+In the value, the token `{worktree}` becomes the task's isolated copy path, and nothing else expands, so quotes, `$`, and spaces are kept as written.
+For example, `trellises_os TRELLISES_ROOT={worktree}` launches every trellises_os worker with `TRELLISES_ROOT` pointing at its own copy.
+The variables survive `config/launch-env-allowlist` filtering without being listed there, and secondmate launches are unaffected.
+A malformed line, an unknown `{token}`, or a name Firstmate sets itself, such as any `FM_*` name, stops the spawn before anything is created.
+The file is not inherited into secondmate homes, so set it in the home that launches the project's workers.
+[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the exact syntax and refusals, with regression coverage in [`tests/fm-spawn-env.test.sh`](../tests/fm-spawn-env.test.sh).
+
+### Task scratch directory
+
+Every worker and scout launch also receives `FM_SCRATCH`, a private directory at `~/.cache/fm-scratch/<task-id>` for big or sensitive working copies, so they stay off a shared `/tmp`.
+The directory is mode 0700, survives a relaunch, and is removed when the task is cleaned up; it is never created for a secondmate.
+[`fm-scratch.sh`](../bin/fm-scratch.sh) owns the directory contract, including which home may remove it, with regression coverage in [`tests/fm-scratch.test.sh`](../tests/fm-scratch.test.sh).
 
 ## Project capacity (config/project-capacity)
 

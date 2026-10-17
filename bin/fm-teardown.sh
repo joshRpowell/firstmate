@@ -111,6 +111,9 @@
 # name a live quarantined space and is retained for that sweep.
 # data/<id>/ is deliberately left in place: a successor spawn reads brief.md
 # from it.
+# An ordinary task's scratch directory is removed through bin/fm-scratch.sh,
+# which owns what it may delete; a directory that helper leaves in place is
+# reported with a warning and does not stop the rest of cleanup.
 # Worktree-slot ownership (teardown-slot-collision): a treehouse pool slot is
 # reused across tasks, so a stale, duplicated, or drifted worktree= record can
 # name a slot a DIFFERENT live task now holds. Cleanup kills every process under
@@ -3831,6 +3834,11 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# Remove the task scratch directory that spawn exported as FM_SCRATCH.
+if [ "$KIND" != secondmate ]; then
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-scratch.sh" remove "$ID" ||
+    echo "warning: $ID's scratch directory was left in place (see above)" >&2
+fi
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {
