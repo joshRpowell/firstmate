@@ -247,6 +247,8 @@ test_claude_hooks_semantic_lifecycle() {
   for ev in UserPromptSubmit Stop StopFailure SessionEnd; do
     jq -e ".hooks[\"$ev\"]" "$settings" >/dev/null || fail "claude hook settings lack $ev"
   done
+  jq -e '.enabledPlugins["auto-handoff@auto-handoff"] == false' "$settings" >/dev/null \
+    || fail "claude worker settings do not disable the auto-handoff plugin"
 
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"
@@ -510,6 +512,8 @@ test_secondmate_claude_spawn_arms_busy_for_the_stall_gate() {
     "claude secondmate launch did not pass the state settings file"
   [ ! -e "$sm/.claude/settings.local.json" ] \
     || fail "claude secondmate spawn wrote the home's settings.local.json"
+  jq -e 'has("enabledPlugins") | not' "$settings" >/dev/null \
+    || fail "claude secondmate settings must leave plugin choices to the home"
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seeded secondmate must classify busy fm-spawn, got '$out'"
   out=$(fm_busy_classify tmux "firstmate:fm-$id" claude "$id" "$state" 'working on the charter')

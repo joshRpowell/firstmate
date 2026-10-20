@@ -5087,8 +5087,13 @@ BUSY_GEN=
       fi
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
+      # The captain's user-level auto-handoff plugin writes an untracked
+      # docs/handoffs/*.md into an idle session's repository, which then makes
+      # cleanup refuse the worktree, so a task worker starts with it disabled.
+      # Only this disposable worktree's file carries the override; the
+      # captain's own settings and a secondmate's home stay untouched.
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      printf '{"enabledPlugins":{"auto-handoff@auto-handoff":false},%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;
