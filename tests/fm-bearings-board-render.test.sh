@@ -92,15 +92,15 @@ require_listener_reached_poll() {  # <home>
   fail "the board listener did not reach the Lavish poll (owner: ${owner:-none})"
 }
 
-# Build the board from <underway-json> plus <charted-json> and return what the
-# renderer produced.
-render_board() {  # <home> <underway-json> <charted-json> [charted_more] [charted_warning_more]
-  local home=$1 underway=$2 charted=$3 more=${4:-0} warning_more=${5:-0} data="$1/payload.json"
+# Build the board from <underway-json> plus <charted-json>, with any [extra-json]
+# fields merged over the payload, and return what the renderer produced.
+render_board() {  # <home> <underway-json> <charted-json> [charted_more] [charted_warning_more] [extra-json]
+  local home=$1 underway=$2 charted=$3 more=${4:-0} warning_more=${5:-0} extra=${6:-'{}'} data="$1/payload.json"
   jq -n --argjson underway "$underway" --argjson charted "$charted" \
-    --argjson more "$more" --argjson warning_more "$warning_more" '{
+    --argjson more "$more" --argjson warning_more "$warning_more" --argjson extra "$extra" '{
     schema:"fm-bearings-board.v1", home:"render-home", generated:"2026-08-26T00:00Z",
     prs_live:false, captains_call:[], underway:$underway, landed:[],
-    charted:$charted, charted_more:$more, charted_warning_more:$warning_more}' > "$data"
+    charted:$charted, charted_more:$more, charted_warning_more:$warning_more} + $extra' > "$data"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
@@ -266,8 +266,80 @@ test_charted_rows_without_a_filed_date_follow_the_dated_rows_in_payload_order() 
   pass "charted rows with no filed date follow the dated rows in payload order"
 }
 
+decision_card() {  # <key> <title> [extra-json]
+  jq -cn --arg key "$1" --arg title "$2" --argjson extra "${3:-{\}}" '{
+    key:$key, type:"decision", repo:"sample", title:$title,
+    options:[{value:"yes",label:"Yes"}]} + $extra'
+}
+
+test_captains_call_deals_deadline_cards_first_soonest_first() {
+  local home out cards
+  home=$(make_home call-deadline-order)
+  cards=$(jq -cn --argjson a "$(decision_card plain-call 'No deadline')" \
+    --argjson b "$(decision_card notice-call 'Notice due Nov 2' '{"deadline":"2026-11-02"}')" \
+    --argjson c "$(decision_card agenda-call 'Agenda due tonight' '{"deadline":"2026-10-20T23:30Z"}')" \
+    --argjson d "$(decision_card later-plain 'Also no deadline')" \
+    '{captains_call:[$a,$b,$c,$d]}')
+  out=$(render_board "$home" '[]' '[]' 0 0 "$cards")
+  printf '%s' "$out" | jq -e '
+    [.calls[] | .title] == ["Agenda due tonight", "Notice due Nov 2", "No deadline", "Also no deadline"]
+  ' >/dev/null || fail "deadline cards were not dealt first, soonest first: $out"
+  pass "Captain's Call deals deadline cards first, soonest first, then the rest in payload order"
+}
+
+test_a_card_shows_its_short_name_deadline_and_default() {
+  local home out cards
+  home=$(make_home call-ctx)
+  cards=$(jq -cn --argjson a "$(decision_card agenda-call 'Post the agenda' \
+    '{"deadline":"2026-10-20T23:30Z","if_unanswered":"Nothing is posted; the fleet keeps working on other things."}')" \
+    --argjson b "$(decision_card plain-call 'Pick a color')" \
+    '{captains_call:[$a,$b]}')
+  out=$(render_board "$home" '[]' '[]' 0 0 "$cards")
+  printf '%s' "$out" | jq -e '
+    (.calls[0].ctx == {name:"agenda-call", deadline:"2026-10-20T23:30Z",
+                       "if unanswered":"Nothing is posted; the fleet keeps working on other things."})
+    and ([.calls[0].badges[] | select(.text == "due 2026-10-20T23:30Z")] | length == 1)
+    and (.calls[1].ctx == {name:"plain-call"})
+    and ([.calls[1].badges[] | select(.text | startswith("due"))] | length == 0)
+  ' >/dev/null || fail "a card did not show its short name, deadline, and default: $out"
+  pass "a card names itself by its stable key and shows its deadline and if-unanswered default only when set"
+}
+
+test_standing_calls_render_with_review_and_reopen_answers() {
+  local home out extra
+  home=$(make_home standing-calls)
+  extra='{"standing_calls":[{"key":"standing.sc-20261020-ab12","repo":"trellises",
+    "what":"Merged the docs-only PR","rule":"Trellises docs-only merge on green",
+    "owner":"(main)","at":"2026-10-20T15:00:00Z","url":"https://github.com/o/trellises/pull/7"}]}'
+  out=$(render_board "$home" '[]' '[]' 0 0 "$extra")
+  printf '%s' "$out" | jq -e '
+    .standing.hidden == false
+    and (.standing.rows | length == 1)
+    and .standing.rows[0].title == "Merged the docs-only PR"
+    and .standing.rows[0].sub == "Trellises docs-only merge on green · trellises · 2026-10-20T15:00:00Z"
+    and ([.standing.prompts[] | {question, selection}]
+         == [{question:"standing.sc-20261020-ab12", selection:"reviewed"},
+             {question:"standing.sc-20261020-ab12", selection:"reopen"}])
+    and all(.standing.prompts[]; .schema == "fm-bearings-answer.v1")
+  ' >/dev/null || fail "standing calls did not render as a reviewable, reopenable section: $out"
+  pass "standing-rule calls render for review and queue reviewed or reopen under their key"
+}
+
+test_a_board_without_standing_calls_hides_that_section() {
+  local home out
+  home=$(make_home standing-none)
+  out=$(render_board "$home" '[]' '[]')
+  printf '%s' "$out" | jq -e '.standing.hidden == true and (.standing.rows | length == 0)' >/dev/null \
+    || fail "a board with no standing calls still showed the section: $out"
+  pass "a board with no standing calls hides that section"
+}
+
 test_an_underway_row_leads_with_the_task_name_and_keeps_its_run_status
 test_an_underway_identifier_label_is_not_replaced_by_run_status
+test_captains_call_deals_deadline_cards_first_soonest_first
+test_a_card_shows_its_short_name_deadline_and_default
+test_standing_calls_render_with_review_and_reopen_answers
+test_a_board_without_standing_calls_hides_that_section
 test_charted_next_reads_newest_filed_first
 test_charted_rows_without_a_filed_date_follow_the_dated_rows_in_payload_order
 test_a_warning_row_reads_as_a_repair_not_as_queued_work

@@ -65,6 +65,10 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - Before the backend hold runs, `--origin` records the origin the call is held for on its own `Captain hold origin:` body line, which `complete` and `verify` check using backend identities rather than alias spellings.
   If that write fails, the backend hold is not attempted.
+- `--if-unanswered` and `--deadline` record the call's default and deadline on `Captain hold if unanswered:` and `Captain hold deadline:` lines in the same header as the origin, also before the backend hold runs.
+  They are presentation data only: nothing acts on them, and a deadline passing changes no state.
+  A retry of an active hold keeps both unless given again, `--deadline none` removes the deadline, and a failed backend hold restores their previous values.
+  A new lifecycle starts without them, and lines left from an answered lifecycle sit below its resolution, outside the header that is read.
 - The reason may contain parentheses, semicolons, quotes, and line breaks.
   [`bin/fm-hold-reason-lib.sh`](../bin/fm-hold-reason-lib.sh) owns the storage encoding and compatibility rules; [`bin/fm-tasks-axi.sh --help`](../bin/fm-tasks-axi.sh) owns the public read commands and output contract.
 
@@ -369,6 +373,9 @@ No captain hold can fall through them and none can match two, which is what keep
 Existing undated holds without a hold-set stamp fall back to the task's `since` date.
 That aging is a projection safety net only.
 The durable deferral remains re-holding with `--until`.
+
+The snapshot also reads each hold's header into `hold_if_unanswered` and `hold_deadline`.
+They never change the bucket; they only order the decisions, deadline first, soonest first, with a date-only deadline counting as the end of that UTC day.
 
 The fleet snapshot's secondmate-home summary classifies an actionable captain hold as `captain_decision`.
 It preserves every captain hold in the bounded queued inventory of the owning home.

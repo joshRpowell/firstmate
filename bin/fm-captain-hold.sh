@@ -21,7 +21,8 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--if-unanswered <text>] [--deadline YYYY-MM-DD|YYYY-MM-DDTHH:MMZ|none]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
@@ -56,6 +57,14 @@
 # `--until` records the captain's own deferral date through `tasks-axi hold
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
+# `--if-unanswered` records, on a `Captain hold if unanswered:` header line,
+# what happens if the captain never answers, and `--deadline` records the UTC
+# date or time by which the answer matters on a `Captain hold deadline:` line
+# (`none` removes it). Both are optional: a hold without them still works.
+# They are presentation data only - nothing in this repo acts on either one,
+# so a deadline passing changes no state and the stated default can only ever
+# be the fleet continuing to wait. Repeating an active hold keeps a value it
+# does not replace; a new hold lifecycle starts without the previous ones.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes and
@@ -850,6 +859,83 @@ write_hold_origin() {  # <task-id> <shown-body> <origin-or-empty>
   rm -f -- "$tmp"
 }
 
+# A hold's annotations form the header of its body: the contiguous
+# `Captain hold <label>: <value>` lines directly after the hold-set stamp, with
+# blank lines skipped. A line left by an earlier, answered lifecycle sits below
+# that lifecycle's resolution record, outside the header, so it is history and
+# never read as current. bin/fm-fleet-snapshot.sh reads the same header.
+HOLD_ANNOTATION_LABELS='origin|if unanswered|deadline'
+
+body_hold_annotation() {  # <decoded-task-body> <label>
+  printf '%s\n' "$1" | awk -v label="Captain hold $2: " -v labels="$HOLD_ANNOTATION_LABELS" '
+    NR == 1 { next }
+    /^[[:space:]]*$/ { next }
+    $0 ~ ("^Captain hold (" labels "): ") {
+      if (index($0, label) == 1) { print substr($0, length(label) + 1); exit }
+      next
+    }
+    { exit }'
+}
+
+# Replace one annotation in the header (an empty value removes it) and write
+# the header back in canonical label order, ahead of the untouched rest.
+write_hold_annotation() {  # <task-id> <shown-body> <label> <value-or-empty>
+  local id=$1 body=$2 label=$3 value=$4 new_body tmp
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the existing body for $id"
+  [ -n "$(body_hold_set_timestamp "$body")" ] \
+    || fail "task $id lost its hold-set stamp before its $label was recorded"
+  new_body=$(printf '%s\n' "$body" | awk -v target="$label" -v value="$value" -v labels="$HOLD_ANNOTATION_LABELS" '
+    function flush(   n, order, i) {
+      if (flushed) return
+      flushed = 1
+      if (value != "") seen[target] = value; else delete seen[target]
+      n = split(labels, order, "|")
+      for (i = 1; i <= n; i++) if (order[i] in seen) print "Captain hold " order[i] ": " seen[order[i]]
+    }
+    NR == 1 { print; header = 1; next }
+    header && /^[[:space:]]*$/ { next }
+    header && $0 ~ ("^Captain hold (" labels "): ") {
+      key = substr($0, 14); sub(/: .*/, "", key)
+      if (!(key in seen)) seen[key] = substr($0, 14 + length(key) + 2)
+      next
+    }
+    header { flush(); header = 0; print ""; print; next }
+    { print }
+    END { flush() }')
+  [ "$new_body" != "$body" ] || return 0
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-annotation.XXXXXX") \
+    || fail "cannot stage the hold $label"
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    fail "cannot stage the hold $label for $id"
+  fi
+  if ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record the hold $label on $id"
+  fi
+  rm -f -- "$tmp"
+}
+
+# A deadline is a UTC calendar date, optionally with a UTC time of day.
+validate_deadline() {  # <value>
+  local value=$1 y m d hh=0 mm=0 days
+  [[ $value =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})(T([0-9]{2}):([0-9]{2})Z)?$ ]] \
+    || fail "--deadline must be YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC), or none: $value"
+  y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+  if [ -n "${BASH_REMATCH[4]}" ]; then
+    hh=$((10#${BASH_REMATCH[5]})) mm=$((10#${BASH_REMATCH[6]}))
+  fi
+  case "$m" in
+    1|3|5|7|8|10|12) days=31 ;;
+    4|6|9|11) days=30 ;;
+    2) if { [ $((y % 4)) -eq 0 ] && [ $((y % 100)) -ne 0 ]; } || [ $((y % 400)) -eq 0 ]; then days=29; else days=28; fi ;;
+    *) fail "--deadline names no calendar month: $value" ;;
+  esac
+  [ "$d" -ge 1 ] && [ "$d" -le "$days" ] && [ "$hh" -le 23 ] && [ "$mm" -le 59 ] \
+    || fail "--deadline names no calendar date or time: $value"
+}
+
 refuse_self_inventory() {
   local origin=$1 entry=$2 meta="$STATE/$1.meta"
   if list_has_key "$(meta_value "$meta" decision_keys)" "$entry"; then
@@ -903,6 +989,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason previous_origin='' hold_status=0
+  local if_unanswered='' deadline='' if_unanswered_set=0 deadline_set=0 previous_if_unanswered='' previous_deadline='' label
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -912,11 +999,20 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --if-unanswered) shift; if_unanswered=${1:-}; if_unanswered_set=1 ;;
+      --deadline) shift; deadline=${1:-}; deadline_set=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ "$if_unanswered_set" = 1 ]; then
+    validate_one_line if-unanswered "$if_unanswered"
+    [ "${#if_unanswered}" -le 300 ] || fail "--if-unanswered must be at most 300 characters"
+  fi
+  if [ "$deadline_set" = 1 ]; then
+    if [ "$deadline" = none ]; then deadline=''; else validate_deadline "$deadline"; fi
+  fi
   [ -n "$reason" ] || fail "reason must not be empty"
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
@@ -985,6 +1081,24 @@ command_hold() {
     previous_origin=$(body_hold_origin "$(show_field_value "$show" body)")
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   fi
+  # A new hold lifecycle starts without the previous question's annotations;
+  # repeating an active hold keeps whatever this call does not replace.
+  [ "$preserve_hold_set" = 1 ] || { if_unanswered_set=1; deadline_set=1; }
+  if [ "$if_unanswered_set" = 1 ] || [ "$deadline_set" = 1 ]; then
+    task_show_or_fail "$id" "task $id disappeared while recording its hold annotations"
+    previous_if_unanswered=$(body_hold_annotation "$(show_field_value "$show" body)" 'if unanswered')
+    previous_deadline=$(body_hold_annotation "$(show_field_value "$show" body)" deadline)
+    for label in 'if unanswered' deadline; do
+      if [ "$label" = deadline ]; then
+        [ "$deadline_set" = 1 ] || continue
+        write_hold_annotation "$id" "$(show_field "$show" body)" deadline "$deadline" || exit $?
+      else
+        [ "$if_unanswered_set" = 1 ] || continue
+        write_hold_annotation "$id" "$(show_field "$show" body)" 'if unanswered' "$if_unanswered" || exit $?
+      fi
+      task_show_or_fail "$id" "task $id disappeared while recording its hold $label"
+    done
+  fi
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind captain --until "$until" >/dev/null \
       || hold_status=$?
@@ -995,6 +1109,13 @@ command_hold() {
   if [ "$hold_status" -ne 0 ]; then
     # A refused re-hold must not associate the previous hold or answer with a
     # new origin. Restore the old line verbatim, without resolving it again.
+    if [ "$if_unanswered_set" = 1 ] || [ "$deadline_set" = 1 ]; then
+      task_show_or_fail "$id" "task $id disappeared while restoring its hold annotations"
+      write_hold_annotation "$id" "$(show_field "$show" body)" 'if unanswered' "$previous_if_unanswered" || exit $?
+      task_show_or_fail "$id" "task $id disappeared while restoring its hold annotations"
+      write_hold_annotation "$id" "$(show_field "$show" body)" deadline "$previous_deadline" || exit $?
+      task_show_or_fail "$id" "task $id disappeared while restoring its hold annotations"
+    fi
     if [ -n "$origin" ]; then
       write_hold_origin "$id" "$(show_field "$show" body)" "$previous_origin" || exit $?
     fi
