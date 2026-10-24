@@ -16,7 +16,10 @@ A direct-PR worker pushes that commit to its PR branch, and a local-only worker 
 A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the one publisher; it never pushes from its copy.
 In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
+When `yolo` is off, hold the task for its merge call through `bin/fm-captain-hold.sh hold <id>` in that same turn, and end the merge ask with the exact reply that authorizes it, such as `merge 1081`.
+On that word, record it with `answer <id> --decision-file <file> --release` before `bin/fm-pr-merge.sh`, which refuses a still-held task.
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
+Tell another worker that a PR merged only after the forge confirms it: a landed `bin/fm-pr-merge.sh` result, the merge poll's notice, or `STATE: merged` from `bin/fm-pr-state.sh <url>`; a merge order or attempt is not that confirmation.
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 

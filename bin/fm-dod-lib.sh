@@ -583,6 +583,15 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
   esac
 }
 
+# 0 when a ship's done: line is the no-mistakes pre-validation handoff: the
+# ungated `done: {summary}` after which firstmate must start validation.
+fm_dod_is_nm_handoff_done() {  # <kind> <mode> <line>
+  [ "$1" = ship ] || return 1
+  [ "$(status_line_verb "$3")" = "done" ] || return 1
+  case "$2" in no-mistakes|'') ;; *) return 1 ;; esac
+  ! fm_dod_should_gate_ship_done "$1" "$2" "$3"
+}
+
 # The PR/MR URL from a `done: PR <url>...` note, or empty.
 fm_dod_pr_url_from_done_note() {  # <note>
   local note=$1 url

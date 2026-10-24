@@ -2471,7 +2471,30 @@ test_no_mistakes_prevalidation_done_stays_done() {
   out=$(run_crew_state "$d" preval)
   assert_contains "$out" "state: done" "no-mistakes pre-validation done: remains done"
   assert_not_contains "$out" "state: blocked" "pre-validation done: must not be the named-head gate"
+  assert_contains "$out" "validation not started: steer the worker to run /no-mistakes" \
+    "pre-validation done with no run must name the unanswered handoff"
   pass "no-mistakes pre-validation done: stays current-state done"
+}
+
+# The handoff detail belongs only to the no-mistakes pre-validation done; a
+# CI-ready done or another mode's done never claims validation is unstarted.
+test_ready_done_does_not_claim_validation_unstarted() {
+  reset_fakes
+  local d out
+  d=$(new_case ready-not-handoff)
+  make_repo_on_branch "$d/wt" fm/ready
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/ready.meta" \
+    "window=fm:fm-ready" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=local-only" "harness=claude"
+  printf 'done: ready in branch fm/ready\n' > "$d/state/ready.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" ready
+  out=$(run_crew_state "$d" ready)
+  assert_not_contains "$out" "validation not started" "local-only done is not a no-mistakes handoff"
+  pass "a non-handoff done never claims validation is unstarted"
 }
 
 test_moved_remote_branch_without_named_head_is_blocked() {
@@ -5631,6 +5654,7 @@ test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done
+test_ready_done_does_not_claim_validation_unstarted
 test_moved_remote_branch_without_named_head_is_blocked
 test_no_run_busy_pane
 test_no_run_launch_prompt_parked_is_not_working
