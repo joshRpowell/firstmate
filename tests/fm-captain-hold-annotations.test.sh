@@ -164,9 +164,53 @@ test_a_new_lifecycle_starts_without_the_old_fields() {
   pass "a new hold lifecycle never reads the answered lifecycle's default or deadline"
 }
 
+# A combined hold keeps the local presentation fields while upstream publishes
+# a changed origin only after the backend accepts the hold.
+test_origin_reassociation_preserves_annotations_and_refusal_restores_them() {
+  local home shown
+  home=$(make_home origin-annotations)
+  run_captain "$home" hold sample-linked-call --title "Linked call" --reason "Choose for A" \
+    --origin origin-a --deadline 2026-11-02 --if-unanswered "Keep waiting." >/dev/null \
+    || fail "could not establish the annotated origin hold"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = hold ] && [ "${2:-}" != --help ] && [ -f "$FM_HOME/refuse-hold" ]; then
+  "$REAL_TASKS_AXI" show "$2" --full > "$FM_HOME/at-refusal"
+  exit 9
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  : > "$home/refuse-hold"
+  if run_captain "$home" hold sample-linked-call --reason "Choose for B" --origin origin-b \
+    --deadline 2026-12-01 --if-unanswered "Wait for B." > "$home/refusal.out" 2>&1; then
+    fail "a refused backend hold succeeded"
+  fi
+  shown=$(cat "$home/at-refusal")
+  assert_contains "$shown" "Captain hold origin: origin-a" "origin changed before backend success"
+  assert_not_contains "$shown" "Captain hold origin: origin-b" "refused backend saw the new origin"
+  shown=$(tasks_in "$home" show sample-linked-call --full)
+  assert_contains "$shown" "Captain hold deadline: 2026-11-02" "refusal did not restore the deadline"
+  assert_contains "$shown" "Captain hold if unanswered: Keep waiting." "refusal did not restore the default"
+  assert_not_contains "$shown" "Captain hold origin: origin-b" "refusal published the new origin"
+  rm "$home/refuse-hold"
+  run_captain "$home" hold sample-linked-call --reason "Choose for B" --origin origin-b >/dev/null \
+    || fail "the reassociation retry failed"
+  shown=$(tasks_in "$home" show sample-linked-call --full)
+  assert_contains "$shown" "Captain hold origin: origin-b" "retry did not publish the new origin"
+  shown=$(run_bearings "$home") || fail "bearings failed after origin reassociation"
+  printf '%s' "$shown" | jq -e '
+    [.decisions_open[] | select(.key == "sample-linked-call")][0]
+    | .deadline == "2026-11-02" and .if_unanswered == "Keep waiting."
+  ' >/dev/null || fail "reassociation hid the annotations from bearings: $shown"
+  pass "annotated holds restore fields on refusal and retain them after origin publication"
+}
+
 test_hold_records_the_default_and_deadline
 test_bearings_lists_deadline_calls_first_soonest_first
 test_secondmate_summary_carries_the_fields_deadline_first
 test_invalid_fields_refuse_before_holding
 test_repeat_hold_keeps_fields_and_none_clears_the_deadline
 test_a_new_lifecycle_starts_without_the_old_fields
+
+test_origin_reassociation_preserves_annotations_and_refusal_restores_them
