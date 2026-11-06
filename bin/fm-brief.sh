@@ -719,6 +719,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 1. Never push to any remote and never open a PR.
 2. Stay inside this worktree; outside it, write only the report, status file below, and scratch output described here, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
    Scratch output, including big or sensitive copies, belongs in the private directory \`\$FM_SCRATCH\` names, never \`/tmp\`.
+   Do not export \`TMPDIR\` as that directory for a command that starts a browser or other Unix-socket server: the socket path can exceed the roughly 107-byte limit and the program aborts. On Linux, run that command from inside the directory with \`TMPDIR=/proc/self/cwd\`, a short path to the same private location.
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`$STATUS_APPEND\`
@@ -798,6 +799,7 @@ If the top-level path is the primary checkout or not the worktree you were launc
 # Rules
 $RULE1
 2. Keep project edits inside this worktree; keep proof under \`$DATA/$ID/\` and scratch output, including big or sensitive copies, in the private directory \`\$FM_SCRATCH\` names, never \`/tmp\`.
+   Do not export \`TMPDIR\` as that directory for a command that starts a browser or other Unix-socket server: the socket path can exceed the roughly 107-byte limit and the program aborts. On Linux, run that command from inside the directory with \`TMPDIR=/proc/self/cwd\`, a short path to the same private location.
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE
