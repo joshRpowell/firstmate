@@ -2770,7 +2770,7 @@ test_secondmate_remote_control_skips_ship_and_scout() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude ship spawn with secondmate-remote-control should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "secondmate-remote-control changed a ship launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
 
@@ -2781,7 +2781,7 @@ test_secondmate_remote_control_skips_ship_and_scout() {
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
   status=$?
   expect_code 0 "$status" "claude scout spawn with secondmate-remote-control should succeed"$'\n'"$out"
-  launch=$(cat "$LAUNCH_LOG")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   [ -n "$launch" ] || fail "scout launch was not captured"
   assert_not_contains "$launch" "--remote-control" "secondmate-remote-control must not reach a scout launch"
   pass "config/secondmate-remote-control leaves ship and scout Claude launches unchanged"
