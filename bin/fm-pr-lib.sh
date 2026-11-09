@@ -1593,3 +1593,23 @@ fm_pr_poll_merge_notified_remove() {  # <state> <id>
   [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
   rm -f -- "$marker"
 }
+
+# A fresh read at the relay boundary: success means this review is still open.
+# Return 1 for merged/closed and 2 for an unreadable or unsupported review.
+# GitHub uses gh-axi here so the captain-facing check has the same surface as
+# an attended manual read. Other providers retain their native record readers.
+fm_pr_ready_is_open() {  # <url>
+  fm_pr_url_parse "$1" || return 2
+  case "$FM_PR_PROVIDER" in
+    github) fm_pr_github_read_record_with_gh_axi "$FM_PR_HOST" "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" || return 2 ;;
+    gitlab) fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 2 ;;
+    forgejo) fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 2 ;;
+    gerrit) fm_pr_gerrit_read_record "$FM_PR_HOST" "$FM_PR_NUMBER" || return 2 ;;
+    *) return 2 ;;
+  esac
+  [ "$FM_PR_RECORD_MERGED" = false ] || return 1
+  case "$FM_PR_PROVIDER:$FM_PR_RECORD_STATE" in
+    github:OPEN|gitlab:opened|forgejo:open|gerrit:NEW) return 0 ;;
+    *) return 1 ;;
+  esac
+}

@@ -4162,3 +4162,49 @@ test_custom_snapshot_cleanup_on_signal
 test_returned_custom_check_descendants_are_drained
 test_timed_out_custom_check_surfaces_with_partial_output
 test_teardown_removes_poll_artifacts
+
+# Each supported forge has a different spelling for an open review.
+test_ready_relay_requires_fresh_open_state_on_each_forge() {
+  local dir="$TMP_ROOT/relay-open" provider url open closed merged value rc
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+printf 'state: %s\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/glab" <<'SH'
+#!/usr/bin/env bash
+printf '{"state":"%s"}\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/gerrit-axi" <<'SH'
+#!/usr/bin/env bash
+printf '{"ok":true,"changes":[{"change":923,"status":"%s"}]}\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/tea" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = login ]; then
+  printf '[{"name":"test","url":"https://forge.example.test"}]\n'
+else
+  printf '{"state":"%s","merged":%s,"head":{"sha":"abc"}}\n' "$FM_TEST_RELAY_STATE" "${FM_TEST_RELAY_MERGED:-false}"
+fi
+SH
+  chmod +x "$dir/bin/gh-axi" "$dir/bin/glab" "$dir/bin/gerrit-axi" "$dir/bin/tea"
+  while IFS='|' read -r provider url open closed merged; do
+    PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE="$open" fm_pr_ready_is_open "$url" || fail "$provider open review was refused"
+    for value in "$closed" "$merged" unexpected; do
+      rc=0
+      PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE="$value" fm_pr_ready_is_open "$url" || rc=$?
+      [ "$rc" -ne 0 ] || fail "$provider $value review was relayed ready"
+    done
+  done <<'CASES'
+github|https://github.com/o/r/pull/923|OPEN|CLOSED|MERGED
+gitlab|https://gitlab.example.test/o/r/-/merge_requests/923|opened|closed|merged
+forgejo|https://forge.example.test/o/r/pulls/923|open|closed|closed
+gerrit|https://gerrit.example.test/c/o/r/+/923|NEW|ABANDONED|MERGED
+CASES
+  if PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE=open FM_TEST_RELAY_MERGED=true \
+    fm_pr_ready_is_open https://forge.example.test/o/r/pulls/923; then
+    fail "Forgejo merged flag must override an open state"
+  fi
+  pass "ready relay checks fresh open state for GitHub, GitLab, Forgejo and Gerrit"
+}
+test_ready_relay_requires_fresh_open_state_on_each_forge

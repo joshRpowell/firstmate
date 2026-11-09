@@ -20,6 +20,9 @@
 # draft state does not refuse, matching how the head read below is optional.
 # bin/fm-pr-merge.sh records through this script with FM_PR_CHECK_MERGE=1 and
 # skips this refusal, because its own merge-time draft refusal is authoritative.
+# Immediately before publishing a ready line to the parent, a fresh forge
+# read must prove the review is still open (fm_pr_ready_is_open). A closed or
+# unreadable review keeps its merge watch but emits no ready line.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
 #
@@ -415,7 +418,7 @@ PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
 [ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
 [ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
 READY_RC=0
-if ! fm_pr_check_ready_line_waits_for_green; then
+if ! fm_pr_check_ready_line_waits_for_green && fm_pr_ready_is_open "$URL"; then
   fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
 fi
 case "$READY_RC" in

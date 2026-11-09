@@ -23,6 +23,7 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--if-unanswered <text>] [--deadline YYYY-MM-DD|YYYY-MM-DDTHH:MMZ|none]
+#   fm-captain-hold.sh merge-target <task-id> <pr-url>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
@@ -65,6 +66,13 @@
 # so a deadline passing changes no state and the stated default can only ever
 # be the fleet continuing to wait. Repeating an active hold keeps a value it
 # does not replace; a new hold lifecycle starts without the previous ones.
+#
+# `merge-target` is a read-only pre-relay check. It refuses unless a fresh forge
+# read proves the URL is still open. It prints an existing live
+# pr-<number>-merge captain hold when its record names that exact URL, otherwise
+# the work task id. A colliding live hold for another URL is refused. Use the
+# printed identity for the single merge card, never hold both identities.
+# This command does not release historical duplicate holds or create a hold.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes and
@@ -1174,6 +1182,27 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
     origin_state=recorded
   fi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
+}
+
+command_merge_target() {  # <task-id> <pr-url>
+  [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+  local id=$1 url=$2 candidate show
+  validate_slug task-id "$id"
+  # shellcheck source=bin/fm-pr-lib.sh
+  . "$SCRIPT_DIR/fm-pr-lib.sh"
+  fm_pr_ready_is_open "$url" || fail "review is not proven open; do not relay ready: $url"
+  candidate="pr-$FM_PR_NUMBER-merge"
+  require_tasks_axi
+  if command_open "$candidate"; then
+    task_show "$candidate" || fail "merge call $candidate could not be read"
+    show=$(printf '%s\n' "$TASK_SHOW_OUTPUT" | fm_hold_reason_decode_stream toon) \
+      || fail "merge call $candidate could not be decoded"
+    case "$show" in
+      *"$url"[^[:alnum:]]*|*"$url") printf '%s\n' "$candidate"; return 0 ;;
+      *) fail "live merge call $candidate does not name $url; reconcile its identity before relaying" ;;
+    esac
+  fi
+  printf '%s\n' "$id"
 }
 
 command_hold() {
@@ -2380,6 +2409,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
+  merge-target) shift; command_merge_target "$@" ;;
   answer) shift; command_answer "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
