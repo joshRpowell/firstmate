@@ -2763,7 +2763,7 @@ test_claude_permission_mode_auto_reaches_scout_launch() {
 # scout Claude launch stays exactly what an absent file produces.
 test_secondmate_remote_control_skips_ship_and_scout() {
   local rec id out status launch expected
-  id=rc-ship-z22
+  id='rc-ship-z22'
   rec=$(make_spawn_case rc-ship claude "$id")
   read_case_record "$rec"
   : > "$HOME_DIR/config/secondmate-remote-control"
@@ -2774,7 +2774,7 @@ test_secondmate_remote_control_skips_ship_and_scout() {
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "secondmate-remote-control changed a ship launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
 
-  id=rc-scout-z23
+  id='rc-scout-z23'
   rec=$(make_spawn_case rc-scout claude "$id")
   read_case_record "$rec"
   : > "$HOME_DIR/config/secondmate-remote-control"

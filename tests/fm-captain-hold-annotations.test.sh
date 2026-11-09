@@ -46,7 +46,7 @@ run_bearings() {  # <home>
 }
 
 run_home_summary() {  # <home>
-  PATH="$1/fakebin:$PATH" FM_HOME="$1" \
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_SNAPSHOT_NOW=2026-10-20T12:00:00Z \
     "$ROOT/bin/fm-fleet-snapshot.sh" --secondmate-home-summary
 }
 
