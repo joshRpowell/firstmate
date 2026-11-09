@@ -5626,7 +5626,7 @@ spawn_lease_herdr_slot() {
   }
   local -a pool_args=()
   [ -z "$pool_root" ] || pool_args=(--root "$pool_root")
-  WT=$(cd "$PROJ_ABS" && treehouse get "${pool_args[@]}" --lease --lease-holder "$ID") || {
+  WT=$(cd "$PROJ_ABS" && treehouse get "${pool_args[@]+"${pool_args[@]}"}" --lease --lease-holder "$ID") || {
     echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS; $(spawn_endpoint_hint)" >&2
     exit 1
   }
