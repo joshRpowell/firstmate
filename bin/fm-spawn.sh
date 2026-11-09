@@ -5620,7 +5620,10 @@ spawn_send_key() { # <target> <key>
 # bin/fm-teardown.sh returns it for a finished task.
 spawn_lease_herdr_slot() {
   local pool_root
-  pool_root=$(fm_treehouse_home_root "$FM_HOME") || return 1
+  pool_root=$(fm_treehouse_home_root "$FM_HOME") || {
+    echo "error: could not resolve this home's Treehouse root for $PROJ_ABS" >&2
+    exit 1
+  }
   local -a pool_args=()
   [ -z "$pool_root" ] || pool_args=(--root "$pool_root")
   WT=$(cd "$PROJ_ABS" && treehouse get "${pool_args[@]}" --lease --lease-holder "$ID") || {
