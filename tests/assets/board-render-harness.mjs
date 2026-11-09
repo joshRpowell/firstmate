@@ -4,7 +4,7 @@
 //
 // Usage: node board-render-harness.mjs <built-board.html>
 // Prints one JSON document:
-//   { stats:[{n,label}], underway:[{title,sub,badges}],
+//   { stats:[{n,label}], captains_call:[text], underway:[{title,sub,badges}],
 //     charted:[{title,sub,badges,pickable}], empty, more,
 //     calls:[{title,badges,ctx:{k:v}}], standing:{hidden,rows,prompts}, error }
 // standing.prompts holds the queued answer context of every standing-call
@@ -32,7 +32,13 @@ class Node {
       add: (c) => { this.className = (this.className + " " + c).trim(); },
       remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x !== c).join(" "); },
       contains: (c) => this.className.split(/\s+/).includes(c),
-      toggle: (c, on) => { if (on) this.classList.add(c); else this.classList.remove(c); },
+      toggle: (c, force) => {
+        const classes = new Set(this.className.split(/\s+/).filter(Boolean));
+        const enabled = force ?? !classes.has(c);
+        if (enabled) classes.add(c); else classes.delete(c);
+        this.className = [...classes].join(" ");
+        return enabled;
+      },
     };
   }
   get textContent() {
@@ -117,6 +123,9 @@ const rowsOf = (container) =>
 
 const uw = byId.get("bb-underway") || new Node("div");
 const underway = rowsOf(uw);
+const captains_call = (byId.get("bb-call") || new Node("div")).children
+  .filter((n) => n.className.split(/\s+/).includes("bb-decision"))
+  .map((n) => n.textContent);
 
 const ch = byId.get("bb-charted") || new Node("div");
 const charted = rowsOf(ch);
@@ -158,4 +167,4 @@ const standing = {
 };
 
 process.stdout.write(
-  JSON.stringify({ stats, underway, charted, empty, more, calls, standing, error: errorText }) + "\n");
+  JSON.stringify({ stats, captains_call, underway, charted, empty, more, calls, standing, error: errorText }) + "\n");
