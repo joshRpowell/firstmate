@@ -8,8 +8,8 @@ metadata:
 
 # Validation supervision
 
-For a no-mistakes ship, trigger validation on the same worker after its implementation commit, using the harness invocation owned by `harness-adapters`.
-When `bin/fm-crew-state.sh` reports that validation has not started, the handoff is still unanswered: start it at that wake rather than filing the idle worker as finished.
+The no-mistakes worker starts validation itself under `bin/fm-dod-lib.sh`'s delivery contract.
+When `bin/fm-crew-state.sh` reports that validation has not started, use the one-shot continuation in `stuck-crewmate-recovery` rather than filing the idle worker as finished.
 The task worker that starts a no-mistakes run drives the pipeline and owns every `no-mistakes axi run` and `no-mistakes axi respond` call through the next gate or outcome.
 Firstmate never invokes `no-mistakes axi respond` for a crew-owned run.
 `bin/fm-dod-lib.sh` owns the worker-side `--intent` contract.

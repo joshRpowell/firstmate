@@ -393,7 +393,7 @@ test_ship_mode_is_explicit_not_registry() {
   brief="$home/data/brief-explicit-a5/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes" "$brief" \
     || fail "registered direct-PR posture overrode the explicit --mode"
-  assert_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+  assert_grep "start /no-mistakes yourself immediately" "$brief" \
     "explicit no-mistakes brief did not render the pipeline definition of done"
 
   # An unregistered project is not a blocker either, because nothing is looked up.
@@ -1734,3 +1734,34 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+
+# Exercise the rendered contract, not the scaffold's source text.
+test_autonomous_delivery_and_guarded_scratch() {
+  local home="$TMP_ROOT/autonomous-home" mode brief
+  mkdir -p "$home/data" "$home/config"
+  for mode in no-mistakes direct-PR local-only; do
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "auto-$mode" sample --mode "$mode" >/dev/null \
+      || fail "could not render $mode brief"
+    brief="$home/data/auto-$mode/brief.md"
+    assert_grep 'never pass a bare variable or a wildcard' "$brief" "scratch deletion must name files"
+    # shellcheck disable=SC2016  # The generated brief must preserve this literal guard.
+    grep -Fq '"${FM_SCRATCH:?}"/...' "$brief" || fail "scratch expansion lost its unset-variable guard"
+    if [ "$mode" = no-mistakes ]; then
+      assert_grep 'start /no-mistakes yourself immediately' "$brief" "worker must start validation"
+      assert_grep 'Do not report done until the PR URL exists' "$brief" "done must wait for review URL"
+      if grep -q 'Firstmate will then instruct' "$brief"; then fail "old handoff survived"; fi
+    elif [ "$mode" = direct-PR ]; then
+      assert_grep 'proceed immediately without waiting for a steer' "$brief" "direct worker must publish"
+    else
+      assert_grep 'ready in branch fm/auto-local-only' "$brief" "local-only stopping point changed"
+    fi
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" auto-manual sample --mode no-mistakes --pr manual >/dev/null \
+    || fail "could not render manual PR contract"
+  assert_grep 'start /no-mistakes yourself immediately' "$home/data/auto-manual/brief.md" "manual PR must validate autonomously"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" auto-scout sample --scout >/dev/null \
+    || fail "could not render scout contract"
+  assert_grep 'never pass a bare variable or a wildcard' "$home/data/auto-scout/brief.md" "scout scratch deletion must name files"
+  pass "briefs continue through delivery and guard scratch deletes"
+}
+test_autonomous_delivery_and_guarded_scratch

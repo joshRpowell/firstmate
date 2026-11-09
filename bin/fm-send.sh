@@ -7,6 +7,9 @@
 #   target. fm-send refuses unresolved guesses rather than falling back to a
 #   tmux window search, because a "successful" send to the wrong endpoint is
 #   worse than a loud failure.
+# Set FM_SEND_IDEMPOTENT=1 for a one-shot local-task continuation: the inbox
+# reuses an exact matching body in pending or handled records rather than
+# enqueuing it again. Ordinary sends default to a new sequence.
 # The text must be nonempty: an empty or whitespace-only message is refused
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
