@@ -168,7 +168,7 @@ test_fresh_spawn_leases_and_moves_the_top_level_shell() {
 test_secondmate_lease_uses_its_home_pool() {
   local id=lease-mate-pool dir out status pool_root
   dir=$(make_lease_case "$id")
-  mkdir -p "$dir/parent"
+  mkdir -p "$dir/parent/state"
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/parent" \
     > "$dir/home/.fm-secondmate-parent"
   pool_root=$(HOME="$dir/user-home" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" bash -c '. "$1"; fm_treehouse_home_root "$2"' _ \
