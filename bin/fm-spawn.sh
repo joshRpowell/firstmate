@@ -5502,11 +5502,7 @@ EOF
       # A durable lease (bin/fm-home-seed.sh's pattern): there is no pane to run
       # the interactive `treehouse get` in, and a slot a live T3 thread points at
       # must never be handed on while that thread could re-create it.
-      local pool_root
-  pool_root=$(fm_treehouse_home_root "$FM_HOME") || return 1
-  local -a pool_args=()
-  [ -z "$pool_root" ] || pool_args=(--root "$pool_root")
-  WT=$(cd "$PROJ_ABS" && treehouse get "${pool_args[@]}" --lease --lease-holder "$ID") || {
+      WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
         echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
         exit 1
       }
@@ -6246,6 +6242,8 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     else
       validate_spawn_worktree "treehouse get" "$T"
     fi
+  fi
+  if [ "$BACKEND" != t3code ]; then
     # Treehouse keys a pool by origin, so a pool another clone of that origin
     # filled hands out that clone's worktrees; refuse rather than run the worker
     # in a copy whose commits land in a different clone than the task's project.

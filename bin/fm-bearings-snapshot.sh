@@ -545,7 +545,8 @@ MODEL=$(printf '%s' "$SNAP" | jq \
          | select(.structured and .hold_bucket != null)
          | select(($all_decisions == 1) or live_captain_call)
          | {id,key:.id,verb:"captain-hold",
-            summary:hold_summary(.title; .hold_reason),question:(.title + ": " + .hold_reason),owner:"(main)",
+            summary:hold_summary(.title; .hold_reason),
+            question:(.title + ": " + .hold_reason),owner:"(main)",
             deadline:(.hold_deadline // null),
             if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ]
      + [ (.secondmate_current.records // [])[] as $m
@@ -554,7 +555,8 @@ MODEL=$(printf '%s' "$SNAP" | jq \
               | select(($all_decisions == 1) or live_captain_call)
               | {id:($m.id + "/" + .id),key,verb,
                  summary:hold_summary((.summary // .id);
-                                      (.reason // "captain decision pending")),question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id,
+                                      (.reason // "captain decision pending")),
+                 question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id,
                  deadline:(.hold_deadline // null),
                  if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ]
             + [ $m.queued[]?
@@ -566,7 +568,8 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                          | index($id) | not)
                 | {id:($m.id + "/" + .id),key:.id,verb:"captain-hold",
                    summary:hold_summary((.title // .id);
-                                        (.hold_reason // "captain decision pending")),question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id,
+                                        (.hold_reason // "captain decision pending")),
+                   question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id,
                    deadline:(.hold_deadline // null),
                    if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ])[] ]
      | deadline_first) as $decisions_all

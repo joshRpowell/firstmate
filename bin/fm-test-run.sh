@@ -975,6 +975,11 @@ tests/fm-watch-wedge-cap-live.test.sh 74
 tests/fm-watcher-lock.test.sh 72022
 tests/fm-worker-account-live-e2e.test.sh 3179
 tests/fm-worker-account.test.sh 37445
+tests/fm-captain-hold-annotations.test.sh 36419
+tests/fm-scratch.test.sh 677
+tests/fm-spawn-env.test.sh 20649
+tests/fm-standing-calls.test.sh 3375
+tests/fm-treehouse-home-pool.test.sh 11914
 EOF
 }
 
