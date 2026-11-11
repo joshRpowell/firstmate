@@ -1283,6 +1283,7 @@ fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
 # adapter types, so that submit neither types the text nor sends Enter.
 fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local backend=$1 rc=0 target label dialog
+  local FM_HERDR_SEND_CAPTURE='' FM_HERDR_SEND_PRE=''
   shift
   target=$1
   label=${6:-}
@@ -1293,6 +1294,10 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     echo "error: the dialog check for a $backend submit could not be recorded" >&2
     return 1
   }
+  if [ "$backend" = herdr ]; then
+    FM_HERDR_SEND_CAPTURE=$(fm_backend_herdr_send_capture_prepare 2>/dev/null) || FM_HERDR_SEND_CAPTURE=
+    [ -z "$FM_HERDR_SEND_CAPTURE" ] || FM_HERDR_SEND_PRE="$FM_HERDR_SEND_CAPTURE/pre-screen"
+  fi
   # One composer read after the sink exists and before the adapter types.
   # The classify writes the sink; a named dialog means the next Enter would
   # answer it.
@@ -1301,7 +1306,11 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   else
     fm_backend_composer_state "$backend" "$target" >/dev/null || true
   fi
+  FM_HERDR_SEND_PRE=''
   if dialog=$(fm_composer_blocking_dialog_noted); then
+    if [ "$backend" = herdr ]; then
+      fm_backend_herdr_send_capture_release 2>/dev/null || true
+    fi
     fm_composer_dialog_sink_release
     echo "error: blocked on a prompt: $dialog" >&2
     return 1
@@ -1319,6 +1328,9 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     hc) fm_backend_hc_send_text_submit "$@" || rc=$? ;;
     *) echo "error: no send-text implementation for backend '$backend'" >&2; rc=1 ;;
   esac
+  if [ "$backend" = herdr ]; then
+    fm_backend_herdr_send_capture_release 2>/dev/null || true
+  fi
   fm_composer_dialog_sink_release
   return "$rc"
 }

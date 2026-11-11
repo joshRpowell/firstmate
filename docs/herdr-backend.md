@@ -703,6 +703,14 @@ If the composer cannot be verified empty again, the submit reports `unknown` ins
 Other harnesses, and panes with no native identity, skip this proof and keep the type-then-Enter path.
 They skip it because their paste placeholders and composer shapes are not live-verified.
 
+### Failed-send evidence
+
+A `send-failed` result from the public submit dispatcher saves private evidence and reports its path in stderr when capture succeeds.
+The record includes the message, the pre-send viewport, the failed viewport before composer cleanup, pane metadata containing dimensions, Herdr status/version data, and send-text exit status and stderr.
+Claude version data identifies the sender's installed CLI; the captured receiving viewport may also contain its version banner.
+Capture is best-effort and does not change delivery verdicts or retries.
+The adapter header in [`bin/backends/herdr.sh`](../bin/backends/herdr.sh) owns storage and retention mechanics; the portable regression is recorded under [runtime verification](verification/runtime-backends.md#failed-send-evidence).
+
 ### Submit confirmation
 
 On an idle or done native baseline, submit confirmation proceeds in this order:

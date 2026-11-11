@@ -6738,3 +6738,111 @@ test_wait_transition_clean_timeout_returns_1
 test_canonical_socket_path_folds_a_windows_drive_letter_spelling
 test_canonical_socket_path_refuses_a_failed_cygpath
 test_canonical_socket_path_refuses_empty_cygpath_output
+
+# Public submit evidence contract: no installed Herdr or harness is invoked.
+test_send_failure_evidence() {
+  local dir="$TMP_ROOT/send-failure-evidence" scenario out record count expected_calls
+  mkdir -p "$dir"
+  for scenario in literal proof enter-failure capture-error storage-error retention success; do
+    mkdir -p "$dir/$scenario/home" "$dir/$scenario/bin"
+    cat > "$dir/$scenario/bin/claude" <<'CLI'
+#!/usr/bin/env bash
+printf '2.1.fixture\n'
+CLI
+    chmod +x "$dir/$scenario/bin/claude"
+    out=$(PATH="$dir/$scenario/bin:$PATH" bash -s -- "$ROOT" "$dir/$scenario" "$scenario" <<'CASE'
+set -eu
+root=$1 dir=$2 scenario=$3
+export FM_HOME="$dir/home"
+. "$root/bin/fm-backend.sh"
+fm_backend_source herdr
+fm_backend_herdr_target_ready() { fm_backend_herdr_parse_target "$1"; }
+fm_backend_herdr_target_observable() { fm_backend_herdr_parse_target "$1"; }
+fm_backend_herdr_agent_identity_raw() { printf 'claude\tidle'; }
+fm_backend_herdr_composer_content() {
+  if [ -e "$dir/typed" ]; then printf suffix; fi
+}
+fm_backend_herdr_composer_clear() { printf cleared > "$dir/typed"; }
+fm_backend_herdr_agent_status_raw() { printf idle; }
+fm_backend_herdr_wait_for_working() { printf busy; }
+fm_backend_herdr_cli() {
+  shift
+  case "$1 $2" in
+    'pane read')
+      [ "$scenario" != capture-error ] || return 9
+      if [ -e "$dir/typed" ]; then cat "$dir/typed"; else printf 'Claude 2.1.fixture\n  ❯\n'; fi ;;
+    'pane send-text')
+      printf suffix > "$dir/typed"
+      printf 'send-text\n' >> "$dir/delivery-calls"
+      if [ "$scenario" = literal ] || [ "$scenario" = capture-error ] || [ "$scenario" = storage-error ] || [ "$scenario" = retention ]; then
+        printf 'transport failed\n\n' >&2
+        return 17
+      fi ;;
+    'pane get') printf '{"result":{"pane":{"cols":100,"rows":30}}}' ;;
+    'status --json') printf '{"client":{"version":"0.fixture"}}' ;;
+    'pane send-keys')
+      printf 'enter\n' >> "$dir/delivery-calls"
+      [ "$scenario" != enter-failure ] || return 11 ;;
+    *) return 1 ;;
+  esac
+}
+if [ "$scenario" = retention ]; then
+  mkdir -p "$FM_HOME/state/send-failures"
+  for ((n=0; n<23; n++)); do
+    printf '{}' > "$FM_HOME/state/send-failures/old-$n.json"
+    touch -t 200001010000 "$FM_HOME/state/send-failures/old-$n.json"
+  done
+fi
+if [ "$scenario" = storage-error ]; then
+  printf obstruction > "$FM_HOME/state"
+elif [ "$scenario" = success ] || [ "$scenario" = enter-failure ]; then
+  fm_backend_herdr_composer_content() { if [ -e "$dir/typed" ]; then printf 'message\n\n'; fi; }
+fi
+verdict=$(fm_backend_send_text_submit herdr lab:w1:p2 $'message\n\n' 1 0 0 2> "$dir/diagnostic")
+printf '%s' "$verdict"
+CASE
+    ) || fail "evidence scenario $scenario returned nonzero"
+    if [ "$scenario" = success ]; then
+      [ "$out" = empty ] || fail "success changed: $out"
+    else
+      [ "$out" = send-failed ] || fail "$scenario changed send-failed: $out"
+    fi
+    if [ "$scenario" = storage-error ] || [ "$scenario" = success ]; then
+      count=$(find "$dir/$scenario/home" -name '*.json' | wc -l | tr -d ' ')
+      [ "$count" = 0 ] || fail "$scenario retained failure evidence"
+      continue
+    fi
+    if [ "$scenario" = retention ]; then
+      count=$(find "$dir/$scenario/home/state/send-failures" -name '*.json' | wc -l | tr -d ' ')
+      [ "$count" = 20 ] || fail "retention kept $count records"
+    fi
+    record=$(find "$dir/$scenario/home/state/send-failures" -name '*.json' ! -name 'old-*')
+    [ -f "$record" ] || fail "$scenario missing record"
+    jq -e --arg message $'message\n\n' '
+      .message == $message and .target == "lab:w1:p2" and
+      (.pre_send_screen | type == "string") and
+      (.post_settle_screen | type == "string") and
+      .pane_dimensions.result.pane.cols == 100 and
+      .herdr_version.client.version == "0.fixture" and
+      (.claude_version | contains("2.1.fixture"))' "$record" >/dev/null || fail "$scenario missing fields"
+    [ "$(find "$record" -perm 600)" = "$record" ] || fail "evidence is not private"
+    if [ "$scenario" != capture-error ]; then
+      jq -e '.pre_send_screen | contains("Claude 2.1.fixture")' "$record" >/dev/null || fail "pre-send viewport missing"
+    fi
+    assert_grep "$record" "$dir/$scenario/diagnostic" "failure diagnostic names record"
+    if [ "$scenario" = proof ]; then
+      jq -e '.post_settle_screen == "suffix" and .send_text_exit_status == "0"' "$record" >/dev/null || fail "snapshot was taken after cleanup"
+      [ "$(cat "$dir/$scenario/typed")" = cleared ] || fail "cleanup did not run"
+    elif [ "$scenario" = enter-failure ]; then
+      jq -e '.send_text_exit_status == "0"' "$record" >/dev/null || fail "Enter failure lost successful send-text status"
+    else
+      jq -e '.send_text_exit_status == "17" and .send_text_stderr == "transport failed\n\n"' "$record" >/dev/null || fail "literal failure details changed"
+    fi
+    expected_calls=1
+    [ "$scenario" != enter-failure ] || expected_calls=2
+    [ "$(wc -l < "$dir/$scenario/delivery-calls" | tr -d ' ')" = "$expected_calls" ] || fail "capture added a delivery attempt"
+    [ "$(find "$dir/$scenario/home/state/send-failures" -name '.attempt.*' | wc -l | tr -d ' ')" = 0 ] || fail "transient evidence leaked"
+  done
+  pass 'Herdr public submit retains private pre-cleanup evidence and preserves failure/success outcomes'
+}
+test_send_failure_evidence
