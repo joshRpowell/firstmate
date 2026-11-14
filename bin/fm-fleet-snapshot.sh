@@ -276,9 +276,11 @@ schema, even when it contains no captain holds; older summaries are rejected. A
 home with neither a valid current ledger nor a valid current cached copy is
 reported unreadable with the reason; collection never computes a summary in
 that home.
-Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT
-(default 10 seconds); a read that hits the bound reports state unknown. Local task
-observations run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY (default 8).
+Each local per-task current-state read and its independent endpoint-presence/agent
+read pair are bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT (default 10 seconds).
+An expired read reports unknown, never endpoint absence. Local task observations,
+status folding, and row composition run in batches of up to
+FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks (default 8).
 Remote secondmate endpoint liveness is not probed by this command.
 Terminal contradiction evidence uses
 FM_SNAPSHOT_TERMINAL_LINES, FM_SNAPSHOT_TERMINAL_BYTES, and
@@ -654,15 +656,18 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
 
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture report_path report_capture
+  local status_log status_capture report_path report_capture open_file
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
   remote_host=$(meta_value "$meta" remote_host)
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
+  open_file="$SNAPSHOT_TASK_DIR/$id.open-decisions"
   status_log="$STATE/$id.status"
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
+  kind=$(meta_value "$meta" kind)
+  [ -n "$kind" ] || kind=ship
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ]; then
@@ -677,17 +682,27 @@ prefetch_task_observations() {  # <meta> <id>
   elif [ "$generation_current" = 1 ]; then
     crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
     current_pid=$!
-    kind=$(meta_value "$meta" kind)
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
     if [ -n "$target" ]; then
-      if fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1; then
-        endpoint_exists=true
+      # Bound the endpoint pair as one read, independently of crew-state.
+      # A timeout is unknown, never proof that a live endpoint disappeared.
+      # shellcheck disable=SC2016 # Positional parameters belong to the child.
+      if fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" bash -c '
+        . "$1/fm-backend.sh"
+        exists=false
+        fm_backend_target_exists "$2" "$3" "fm-$4" >/dev/null 2>&1 && exists=true
+        alive=not_checked
+        if [ "$5" = secondmate ]; then
+          alive=$(fm_backend_agent_alive "$2" "$3" 2>/dev/null || printf unknown)
+        fi
+        printf "endpoint_exists=%s\nagent_alive=%s\n" "$exists" "$alive"
+      ' _ "$SCRIPT_DIR" "$backend" "$target" "$id" "$kind" > "$endpoint_file"; then
+        endpoint_exists=$(meta_value "$endpoint_file" endpoint_exists)
+        agent_alive=$(meta_value "$endpoint_file" agent_alive)
       else
-        endpoint_exists=false
-      fi
-      if [ "$kind" = secondmate ]; then
-        agent_alive=$(fm_backend_agent_alive "$backend" "$target" 2>/dev/null || printf unknown)
+        endpoint_exists=null
+        agent_alive=unknown
       fi
     fi
   else
@@ -696,24 +711,27 @@ prefetch_task_observations() {  # <meta> <id>
     agent_alive=unknown
   fi
 
+  # Fold status while the independent backend/current-state reads complete.
+  status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
   if ! snapshot_task_generation_is_current "$meta" "$id"; then
     rm -f -- "$status_capture" "$report_capture"
+    : > "$open_file" || current_rc=1
     jq -n '{state:"unknown",source:"none",detail:"task generation changed during snapshot",raw:""}' \
       > "$current_file" || current_rc=1
     endpoint_exists=null
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
-  return "$current_rc"
+  [ "$current_rc" -eq 0 ] || return "$current_rc"
+  task_json_row "$meta" "$id" > "$SNAPSHOT_TASK_DIR/$id.row"
 }
 
-# Current-state and endpoint reads are independent observations. Start each
-# task's pair together so five local workers pay one slow no-mistakes response
-# window rather than five in series, while every command bound remains owned by
-# fm-timeout-lib.sh.
+# Independent tasks fold their histories and compose rows in the same bounded
+# observation batch, while their current-state and endpoint reads run together.
+# One slow task costs its batch once; fm-timeout-lib.sh owns each read bound.
 prefetch_task_current_states() {
   local meta captured_meta id active=0 index=0 rc=0
   local -a pids=()
@@ -764,17 +782,13 @@ prefetch_task_current_states() {
   fi
 }
 
-task_json_lines() {
-  local meta original_meta id kind harness mode yolo project worktree home projects spawn_gen backend target status_log report_path
-  local remote_host remote_root current_file endpoint_file observation_line index=0
+# Compose from the same generation and observations captured by this worker.
+task_json_row() {  # <captured-meta> <id>
+  local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
+  local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
   local open_decisions_tsv open_decisions_json
-
-  while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
-    meta=${SNAPSHOT_TASK_METAS[index]}
-    index=$((index + 1))
-    id=$(basename "$meta" .meta)
     original_meta="$STATE/$id.meta"
     kind=$(meta_value "$meta" kind)
     [ -n "$kind" ] || kind=ship
@@ -838,7 +852,7 @@ task_json_lines() {
     # never clear another concern's keyed decision. A parked/blocked state, or a
     # non-authoritative status-log/none read on a still-live task, keeps the fold's
     # open decision surfacing.
-    open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+    open_decisions_tsv=$(cat "$SNAPSHOT_TASK_DIR/$id.open-decisions")
     if [ "$kind" != secondmate ] && \
        { { { [ "$current_source" = run-step ] || [ "$current_source" = pane ]; } \
            && [ "$current_state" != parked ] && [ "$current_state" != blocked ]; } \
@@ -954,6 +968,13 @@ task_json_lines() {
              return_channel_note:null}
           end)
       }'
+}
+
+task_json_lines() {
+  local meta id
+  for meta in "${SNAPSHOT_TASK_METAS[@]}"; do
+    id=$(basename "$meta" .meta)
+    cat "$SNAPSHOT_TASK_DIR/$id.row" || return 1
   done | jq -s 'sort_by(.id)'
 }
 

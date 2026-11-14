@@ -85,7 +85,8 @@
 # started as one detached bounded worker right after the lock (step 1) and
 # harvested at step 7 without ever blocking on it. The bounded inactive-outcome
 # startup scan joins that worker because its local current-state reads can also
-# be slow. bin/fm-startup-network.sh owns that stage and its safety argument;
+# be slow. The best-effort home-summary refresh joins it concurrently, under
+# its own unchanged publication deadline. bin/fm-startup-network.sh owns that stage;
 # bin/fm-bootstrap.sh and bin/fm-inactive-reconcile.sh remain the owners of the
 # work itself and still run it.
 # The digest is therefore composed from bounded local reads and local
@@ -281,13 +282,26 @@ done
 # that one as never emitted. Keep it in the exact order the digest prints.
 SESSION_START_STAGES='lock role bootstrap wake-queue supervision-instructions read-once fleet-state network-checks context next-step'
 
+# Optional FM_SESSION_START_TIMING_LOG records each completed digest stage in
+# fm-timing-lib.sh's format without changing the digest or touching live state.
+SESSION_TIMING_STAGE=
+SESSION_TIMING_STARTED=
 stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
+  if [ -n "${FM_SESSION_START_TIMING_LOG:-}" ]; then
+    if [ -n "$SESSION_TIMING_STAGE" ]; then
+      FM_TIMING_LOG="$FM_SESSION_START_TIMING_LOG" fm_timing_record session-start "$SESSION_TIMING_STAGE" "$SESSION_TIMING_STARTED"
+    fi
+    SESSION_TIMING_STAGE=$1
+    SESSION_TIMING_STARTED=$(fm_timing_now_ms)
+  fi
   [ -n "${FM_SESSION_START_STAGE_FILE:-}" ] || return 0
   printf '%s\n' "$1" > "$FM_SESSION_START_STAGE_FILE" 2>/dev/null || true
 }
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-timing-lib.sh
+. "$SCRIPT_DIR/fm-timing-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
@@ -730,12 +744,7 @@ if [ "$READ_ONLY" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
   fi
   fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
-  # A full locked start publishes this home's current structured summary.
-  # Publication is side-band and best-effort, so it can never change the
-  # session-start result. A context re-emit is not another session start.
-  if [ "$REEMIT" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
-  fi
+  # Side-band home-summary publication runs in the deferred worker too.
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the
   # whole digest below instead of in front of it. Step 7 harvests whatever has
@@ -1121,5 +1130,7 @@ if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
     fi
   fi
 fi
+
+stage complete
 
 exit 0

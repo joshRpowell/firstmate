@@ -35,6 +35,9 @@
 # never as a local replacement - behind fm-spawn's own readiness gate and
 # per-task spawn lock.
 #
+# Local backend reads are bounded by FM_SECONDMATE_LIVENESS_PROBE_TIMEOUT
+# (default 10 seconds); an expired read never authorizes recovery.
+#
 # Modes:
 #   full - session-start sweep: remote routes run the full readiness repair
 #          sequence before probing, and an alive remote route is revalidated
@@ -235,7 +238,22 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
-  agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
+  # One slow backend must not consume the whole deferred startup budget.
+  # Bound only the read; recovery stays outside this timeout and can never be
+  # authorized by an incomplete or timed-out observation.
+  local probe_budget=${FM_SECONDMATE_LIVENESS_PROBE_TIMEOUT:-10} probe_rc=0
+  case "$probe_budget" in ''|*[!0-9]*) probe_budget=10 ;; esac
+  [ "$probe_budget" -gt 0 ] 2>/dev/null || probe_budget=10
+  # shellcheck disable=SC2016 # Positional parameters belong to the child.
+  agent_state=$(fm_run_timed "$probe_budget" bash -c '
+    . "$1/fm-backend.sh"
+    fm_backend_agent_state "$2" "$3"
+  ' _ "$FM_SM_LIVE_LIB_DIR" "$backend" "$target" 2>/dev/null) || probe_rc=$?
+  if [ "$probe_rc" -ne 0 ]; then
+    FM_SM_LIVE_STATE=unreadable
+    FM_SM_LIVE_REASON="endpoint probe failed or exceeded ${probe_budget}s (backend=$backend); endpoint preserved"
+    return 0
+  fi
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
     *)

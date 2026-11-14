@@ -604,3 +604,52 @@ test_recorded_line_stays_recorded_across_a_resolve() {
 }
 
 test_recorded_line_stays_recorded_across_a_resolve
+
+# Persistent mates repeatedly republish a wide open set. Retain every key and
+# byte of unrelated notes, with the newest transition last, across cursor reads.
+wide_dir=$(case_dir wide-persistent-log)
+printf 'kind=secondmate\n' > "$wide_dir/wide.meta"
+wide_note=$(printf '%0500d' 0)
+for wide_round in 1 2 3 4 5; do
+  for wide_key in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    printf 'needs-decision [at=123] [key=wide-%s]: café [*] %s round %s\n' "$wide_key" "$wide_note" "$wide_round"
+  done
+done > "$wide_dir/wide.status"
+wide_expected=''
+for wide_key in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  wide_expected=$wide_expected$(printf 'wide-%s\tneeds-decision\tcafé [*] %s round 5' "$wide_key" "$wide_note")$'\n'
+done
+assert_fold "$wide_dir/wide.status" "${wide_expected%$'\n'}" 'wide persistent decision inventory'
+printf 'resolved [key=wide-10]: answered\nneeds-decision [key=wide-1]: reopened last' >> "$wide_dir/wide.status"
+wide_expected=$(printf '%s' "$wide_expected" | awk -F '\t' '$1 != "wide-10" && $1 != "wide-1"')
+wide_expected=$wide_expected$'\nwide-1\tneeds-decision\treopened last'
+assert_fold "$wide_dir/wide.status" "$wide_expected" 'wide incremental replacement and removal'
+pass 'wide persistent decision inventories preserve bytes, ordering, and incremental replacements'
+
+# The timed cursor must retain an unchanged decision's original age even when
+# another key is republished, and keep a changed note's new emission time.
+timed_dir=$(case_dir timed-wide)
+printf 'kind=secondmate\n' > "$timed_dir/task.meta"
+printf 'needs-decision [at=100] [key=a]: first\nneeds-decision [at=200] [key=b]: second\nneeds-decision [at=300] [key=a]: first\n' > "$timed_dir/task.status"
+timed_actual=$(status_open_decisions_incremental "$timed_dir/task.status" '' timed)
+timed_expected=$(printf 'b\tneeds-decision\t200\t-\tsecond\na\tneeds-decision\t100\t-\tfirst')
+[ "$timed_actual" = "$timed_expected" ] || fail 'timed fold changed the age or ordering of a republished key'
+printf 'needs-decision [at=400] [key=b]: changed\n' >> "$timed_dir/task.status"
+timed_actual=$(status_open_decisions_incremental "$timed_dir/task.status" '' timed)
+timed_expected=$(printf 'a\tneeds-decision\t100\t-\tfirst\nb\tneeds-decision\t400\t-\tchanged')
+[ "$timed_actual" = "$timed_expected" ] || fail 'timed cursor did not preserve independent ages after an incremental replacement'
+pass 'timed decision cursors preserve per-key ages through republishing and changed notes'
+
+# The fold's constant-time key index must keep slugs that differ only by '.',
+# '-', or '_' apart, and forget every key when a ship terminal resets the set.
+index_dir=$(case_dir key-index)
+printf 'kind=ship\n' > "$index_dir/task.meta"
+for index_key in a.b a-b a_b a_db a_hb a_ub; do
+  printf 'needs-decision [key=%s]: %s\n' "$index_key" "$index_key"
+done > "$index_dir/task.status"
+printf 'resolved [key=a_db]: answered\n' >> "$index_dir/task.status"
+index_expected=$(printf 'a.b\tneeds-decision\ta.b\na-b\tneeds-decision\ta-b\na_b\tneeds-decision\ta_b\na_hb\tneeds-decision\ta_hb\na_ub\tneeds-decision\ta_ub')
+assert_fold "$index_dir/task.status" "$index_expected" 'escaped key index'
+printf 'done: shipped\nblocked [key=a.b]: after reset\nresolved [key=a-b]: stale\n' >> "$index_dir/task.status"
+assert_fold "$index_dir/task.status" "$(printf 'a.b\tblocked\tafter reset')" 'key index after a terminal reset'
+pass 'the fold key index separates punctuation-only slug differences and resets on terminals'
