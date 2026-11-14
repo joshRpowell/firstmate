@@ -33,7 +33,8 @@
 # reported pr= but no valid published poll; its PR is
 # the first "PR <url>" token in the newest done: line that names a supported PR
 # URL, whatever the rest of the line says. A URL without the "PR " prefix is
-# prose and never counts. Each candidate is recorded through the ordinary
+# prose and never counts. Already armed polls also reconcile later green ready
+# reports, retaining the fresh-open guard. Each candidate is recorded through the ordinary
 # path above, so every refusal still applies. A refusal prints one line naming
 # the task, the URL, and the reason, once per task and URL
 # (state/<task>.pr-register-refused), and the scan retries silently on later
@@ -96,6 +97,52 @@ pr_check_pr_retired() {  # <id> <recorded-url>
   fm_pr_poll_retirement_parse "$STATE/$1.pr-poll-retirement" && [ "$FM_PR_RETIRE_URL" = "$2" ]
 }
 
+# The ready-after-green gate uses the latest parsed worker status, including keys.
+fm_pr_check_ready_line_waits_for_green() {
+  local note line
+  [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/ready-after-green" ] || return 1
+  case "$PROVIDER:$PR_MODE" in
+    gerrit:*|*:direct-PR|*:local-only) return 1 ;;
+  esac
+  line=$(last_status_line "$STATE/$ID.status")
+  [ "$(status_line_verb "$line")" = "done" ] || return 0
+  note=$(status_line_note "$line")
+  fm_dod_note_reports_ci_ready "$note" || return 0
+  case " $note " in
+    *"$URL"[^[:alnum:]]*) return 1 ;;
+  esac
+  return 0
+}
+
+# Merge bookkeeping never creates a ready event; scan reconciles later green reports.
+pr_check_publish_ready() {  # <id> <canonical-url>
+  local ID=$1 URL=$2 META="$STATE/$1.meta" PROVIDER PR_MODE PR_YOLO READY_LINE READY_RC destination
+  [ "${FM_PR_CHECK_MERGE:-}" != 1 ] || return 0
+  fm_pr_url_parse "$URL" || return 1
+  PROVIDER=$FM_PR_PROVIDER
+  READY_LINE="done [key=child-pr-$ID]: child $ID PR ready: $URL"
+  PR_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
+  PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
+  [ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
+  [ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
+  READY_RC=0
+  destination=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || READY_RC=$?
+  [ "$READY_RC" -ne 1 ] || return 0
+  # Reuse the channel's receipt before a forge read: an existing event needs no
+  # publication, while every new event still passes the fresh-open guard below.
+  if [ "$READY_RC" -eq 0 ] && [ ! -L "$destination" ] && status_event_recorded "$destination" "$READY_LINE"; then
+    return 0
+  fi
+  READY_RC=0
+  if ! fm_pr_check_ready_line_waits_for_green && fm_pr_ready_is_open "$URL"; then
+    fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
+  fi
+  case "$READY_RC" in
+    0|1) ;;
+    *) printf 'actionable: PR %s is registered but its ready line did not reach the parent channel (rc=%s)\n' "$URL" "$READY_RC" >&2 ;;
+  esac
+}
+
 pr_check_scan() {
   local budget start meta id kind url recorded left marker err rc tmp candidates='' cursor_file cursor
   budget=${FM_CHECK_TIMEOUT:-30}
@@ -113,6 +160,10 @@ pr_check_scan() {
     url=$(pr_check_reported_url "$STATE/$id.status") || continue
     recorded=$(grep '^pr=' "$meta" | tail -1 | cut -d= -f2- || true)
     pr_check_pr_retired "$id" "$recorded" && continue
+    if [ "$recorded" = "$url" ] && fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; then
+      pr_check_publish_ready "$id" "$url"
+      continue
+    fi
     [ -z "$recorded" ] || { [ "$recorded" = "$url" ] && ! fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; } || continue
     candidates="$candidates$id $url"$'\n'
   done
@@ -382,47 +433,5 @@ if command -v jq >/dev/null 2>&1; then
 else
   printf 'contributions: jq unavailable; coverage is unconfirmed\n' >&2
 fi
-# Opt-in config/ready-after-green: a no-mistakes PR is ready only once the
-# child's own status holds the checks-green report naming this exact PR, so a
-# PR registered while its checks are pending or failing publishes no ready
-# line. The report is read with the same test bin/fm-crew-state.sh uses, so
-# text around `PR <url> checks green` does not withhold the line.
-# The child's later done line still reaches the parent through
-# bin/fm-inactive-reconcile.sh, and registering again after the report
-# publishes this line. Only the last done line counts, so a later done that
-# does not report green withdraws an earlier one.
-fm_pr_check_ready_line_waits_for_green() {
-  local note
-  [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/ready-after-green" ] || return 1
-  case "$PROVIDER:$PR_MODE" in
-    gerrit:*|*:direct-PR|*:local-only) return 1 ;;
-  esac
-  note=$(grep -E '^done( \[at=[^]]*\])?: ' "$STATE/$ID.status" 2>/dev/null | tail -1 | sed -E 's/^done( \[at=[^]]*\])?: //' || true)
-  fm_dod_note_reports_ci_ready "$note" || return 0
-  case " $note " in
-    *"$URL"[^[:alnum:]]*) return 1 ;;
-  esac
-  return 0
-}
-
-# In a secondmate home the registration itself is a captain-facing fact:
-# publish the child's PR-ready line with the canonical URL just recorded, so it
-# reaches the parent whether or not the mate model appends anything
-# (bin/fm-parent-channel-lib.sh). A main home has no channel and this is a
-# silent no-op there. The poll is armed either way; a channel that cannot be
-# written is reported as actionable, and bin/fm-inactive-reconcile.sh still
-# delivers the child's own ready line on the next supervision poll.
-READY_LINE="done [key=child-pr-$ID]: child $ID PR ready: $URL"
-PR_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
-PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
-[ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
-[ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
-READY_RC=0
-if ! fm_pr_check_ready_line_waits_for_green && fm_pr_ready_is_open "$URL"; then
-  fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
-fi
-case "$READY_RC" in
-  0|1) ;;
-  *) printf 'actionable: PR %s is registered but its ready line did not reach the parent channel (rc=%s)\n' "$URL" "$READY_RC" >&2 ;;
-esac
+pr_check_publish_ready "$ID" "$URL"
 printf 'armed: state/%s.check.sh\n' "$ID"

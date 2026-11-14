@@ -926,6 +926,7 @@ test_daemon_claim_over_live_run_reads_run_alive() {
   assert_contains "$out" "state: working" "live run beats the crew's death claim"
   assert_contains "$out" "source: run-step" "live run -> run-step source"
   assert_contains "$out" "run alive" "daemon claim over a live run is named as run alive"
+  assert_contains "$out" "run-activity: recent" "native run activity is exposed to the watcher"
   assert_contains "$out" "reattach" "the reading names the reattach steer"
   assert_not_contains "$out" "superseded by active run" \
     "the daemon claim gets the sharper reading, not the generic one"

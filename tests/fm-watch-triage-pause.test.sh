@@ -1461,6 +1461,80 @@ test_required_captain_hold_tests_fail_without_tasks_axi() {
   pass "all four required captain-hold tests fail when tasks-axi is unavailable"
 }
 
+make_validation_pause_case() {  # <name> <status-line> [armed|unarmed]
+  local name=$1 status_line=$2 dir state window key sig
+  dir=$(make_case "$name"); state="$dir/state"; window="test:fm-superseded"
+  mkdir -p "$dir/config"
+  printf 'idle at declared wait\n' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/paused.meta"
+  printf '%s\n' "$status_line" > "$state/paused.status"
+  sig=$(seen_sig "$state/paused.status"); printf '%s' "$sig" > "$state/.seen-paused_status"
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  printf '%s' "$(hash_text 'idle at declared wait')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '%s\n' "$dir"
+}
+
+validation_pause_round() {  # <dir> <crew-state-line> <exit|absorb> [busy]
+  local dir=$1 crew_state=$2 mode=$3 busy=${4:-no} state="$1/state" out="$1/watch.out" pid
+  local command=zsh busy_max=999999
+  case "$busy" in
+    yes|recent) command=grok; [ "$busy" = yes ] && busy_max=1; printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt" ;;
+  esac
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW=test:fm-superseded \
+    FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" FM_FAKE_TMUX_CURRENT_COMMAND="$command" \
+    FM_FAKE_CREW_STATE="$crew_state" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE_LOG="$dir/crew-state.log" \
+    FM_BUSY_TURN_MAX_SECS="$busy_max" FM_PAUSE_RESURFACE_SECS=240 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" >> "$out" 2>&1 &
+  pid=$!
+  if [ "$mode" = exit ]; then
+    wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
+  else
+    wait_poll_cycle "$state" "$pid" 100 || { reap "$pid"; return 1; }
+    reap "$pid"
+  fi
+}
+
+test_paused_validation_no_progress_bound() {
+  local d state marker probe old line key
+  line='state: working · source: run-step · validating (running) · run: R'
+  d=$(make_validation_pause_case validation-stalled 'paused: waiting for validation run R' unarmed)
+  state="$d/state"
+  key=$(watch_window_key test:fm-superseded)
+  marker="$state/.validation-progress-$key"
+  probe="$state/.validation-probe-$key"
+  validation_pause_round "$d" "$line" absorb || fail "initial validation observation failed"
+  [ -s "$marker" ] || fail "validation progress was not tracked"
+  old=$(cat "$marker")
+  printf '%s %s\n' "$(( $(date +%s) - 1801 ))" "${old#* }" > "$marker"
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  validation_pause_round "$d" "$line" exit || fail "unchanged validation past 30 minutes did not surface"
+  grep -F 'paused on validation with no run progress' "$d/watch.out" >/dev/null || fail "missing validation inspection reason"
+  ack_stopped_cycle "$state" || fail "could not acknowledge validation wake"
+  validation_pause_round "$d" "$line" absorb || fail "validation inspection repeated inside probe cadence"
+  [ ! -s "$state/.wake-queue" ] || fail "duplicate validation inspection"
+
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  validation_pause_round "$d" "$line · run-activity: recent" absorb || fail "recent native progress did not release stale validation"
+  [ "$(cut -d' ' -f1 "$marker")" -ge "$(( $(date +%s) - 10 ))" ] || fail "native progress did not reset the timer"
+  [ ! -e "$state/.validation-stalled-$key" ] || fail "native progress retained the previous stall episode throttle"
+  d=$(make_validation_pause_case validation-failed-silently 'paused: waiting for validation run F' unarmed)
+  state="$d/state"
+  marker="$state/.validation-progress-$key"
+  probe="$state/.validation-probe-$key"
+  line='state: failed · source: run-step · run failed · run: F'
+  validation_pause_round "$d" "$line" absorb || fail "failed validation observation failed"
+  old=$(cat "$marker")
+  printf '%s %s\n' "$(( $(date +%s) - 1801 ))" "${old#* }" > "$marker"
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  validation_pause_round "$d" "$line" exit || fail "silently failed validation stayed paused beyond 30 minutes"
+  grep -F 'paused on validation with no run progress' "$d/watch.out" >/dev/null || fail "silent failure lacked inspection reason"
+  pass "paused validation inspects active or silently failed runs after 30 minutes without progress and resets on native activity"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -1470,6 +1544,7 @@ fm_test_run \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
   test_nonterminal_stale_paused_absorbed_then_resurfaced \
+  test_paused_validation_no_progress_bound \
   test_exited_declared_pause_is_bounded_but_live_gate_surfaces \
   test_own_work_wait_keeps_first_alert_then_long_cadence \
   test_absorbed_replacement_wait_does_not_inherit_the_old_throttle \

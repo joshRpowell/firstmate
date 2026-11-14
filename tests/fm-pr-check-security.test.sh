@@ -765,6 +765,33 @@ test_direct_pr_unpushed_commit_refuses_registration() {
 # of the line says, so its merge monitoring never waits on the supervisor
 # running this command by hand. A URL without the "PR " prefix is prose, a scout
 # never delivers a PR, and an already recorded PR is left alone.
+test_scan_publishes_later_green_ready_before_merge() {
+  local dir state url replies n
+  dir=$(make_case later-green-ready)
+  state="$dir/home/state"; url=https://github.com/o/r/pull/7
+  replies="$state/parent-replies.status"
+  printf 'mate-x\n' > "$dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\n' > "$dir/home/.fm-secondmate-parent"
+  : > "$dir/home/config/ready-after-green"
+  write_task_meta "$dir" task-a
+  run_check_entry "$dir" task-a "$url" >/dev/null || fail "could not register pending PR"
+  [ ! -s "$replies" ] || fail "pending PR published ready"
+  printf 'done [at=2] [key=ready]: PR %s checks green\n' "$url" > "$state/task-a.status"
+  : > "$dir/gh.log"
+  FM_TEST_GH_MERGE_STATE=merged run_check_entry "$dir" scan >/dev/null || fail "closed ready scan failed"
+  [ ! -s "$replies" ] || fail "merged review published ready"
+  FM_TEST_GH_AXI_RC=1 run_check_entry "$dir" scan >/dev/null || fail "unreadable ready scan failed"
+  [ ! -s "$replies" ] || fail "unreadable review published ready"
+  for n in 1 2; do
+    FM_TEST_GH_MERGE_STATE=open run_check_entry "$dir" scan >/dev/null || fail "could not reconcile green readiness"
+  done
+  [ "$(grep -c 'child task-a PR ready:' "$replies")" = 1 ] || fail "green readiness was lost or duplicated"
+  [ ! -s "$dir/gh.log" ] || fail "green readiness re-registered or read the forge"
+  [ "$(wc -l < "$dir/gh-axi.log" | tr -d ' ')" = 3 ] || fail "already delivered readiness repeated its fresh-open forge read"
+  [ ! -e "$state/branch-outcomes.jsonl" ] || fail "ready reconciliation performed a merge"
+  pass "an armed poll publishes later green readiness once and preserves the fresh-open guard"
+}
+
 test_scan_records_a_pr_reported_in_a_done_line() {
   local dir state out
   dir=$(make_case scan-records-reported-pr)
@@ -4135,6 +4162,7 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
+test_scan_publishes_later_green_ready_before_merge
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration

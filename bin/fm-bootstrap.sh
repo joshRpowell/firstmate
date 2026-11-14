@@ -6,6 +6,7 @@
 #          exits 0.
 #          Silent = all good.
 #          Lines: "MISSING: <tool> (install: <command>)",
+#                 "AXI_NODE_UNAVAILABLE: <tool> (active Node: <version>; providing Node: <versions|unknown>; <remediation>)",
 #                 "OUTDATED: <tool> (installed: <version|unparseable>; requires <floor|capability>; upgrade: <command>)",
 #                 "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=<floor>; install: <command>) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish",
 #                 "MISSING_MANUAL: <tool> (instructions: <url>)", "NEEDS_GH_AUTH",
@@ -968,6 +969,16 @@ tool_version_at_least() {  # <tool> <min-version>
   version_parts_at_least "$parts" "$2"
 }
 
+# A broken mise shim reports its active Node and installed provider hints.
+axi_node_unavailable() {  # <tool>
+  local output active providers
+  output=$("$1" --version 2>&1) && return 1
+  case "$output" in *"is not provided by the active node"*) ;; *) return 1 ;; esac
+  active=$(printf '%s\n' "$output" | sed -nE 's/.*active node@([^[:space:]]+).*/\1/p' | head -1)
+  providers=$(printf '%s\n' "$output" | grep -oE 'node@[0-9][0-9A-Za-z.+-]*' | sort -u | grep -vFx "node@$active" | paste -sd, - || true)
+  printf 'AXI_NODE_UNAVAILABLE: %s (active Node: %s; providing Node: %s; restore the mise npm tool declaration or select a providing Node)\n' "$1" "${active:-unknown}" "${providers:-unknown; mise supplied no provider hint}"
+}
+
 # The installed version an OUTDATED line reports, or "unparseable" when the tool
 # does not report exactly one major.minor.patch triple. It parses with the same
 # rule as tool_version_at_least so a version a floor would refuse is never
@@ -1521,6 +1532,7 @@ fi
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
+  local unavailable_axi=" "
   if [ "$BACKEND_VALID" -eq 0 ]; then
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
   fi
@@ -1530,6 +1542,17 @@ detect_local_tools() {
   done
   for t in $COMMON_TOOLS; do
     command -v "$t" >/dev/null || missing_tool_diagnostic "$t"
+  done
+  for t in $COMMON_TOOLS lavish-axi; do
+    case "$t" in
+      # A compatible tasks-axi verdict already proves its shim runs.
+      tasks-axi) [ "$FM_TASKS_AXI_COMPATIBLE_MEMO" = 1 ] && continue ;;&
+      *-axi)
+        if command -v "$t" >/dev/null 2>&1 && axi_node_unavailable "$t"; then
+          unavailable_axi="$unavailable_axi$t "
+        fi
+        ;;
+    esac
   done
   # The treehouse lease-support upgrade check is only relevant when the resolved
   # backend actually requires treehouse (every backend except orca, which owns its
@@ -1541,18 +1564,20 @@ detect_local_tools() {
   if command -v no-mistakes >/dev/null 2>&1 && ! tool_version_at_least no-mistakes "$NO_MISTAKES_MIN"; then
     echo "OUTDATED: no-mistakes (installed: $(tool_version no-mistakes); requires $NO_MISTAKES_MIN; upgrade: $(upgrade_cmd no-mistakes))"
   fi
-  if command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
+  if [[ "$unavailable_axi" != *" gh-axi "* ]] && command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
     echo "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
   fi
-  if ! tool_version_at_least lavish-axi "$LAVISH_AXI_BOARD_MIN"; then
+  if [[ "$unavailable_axi" == *" lavish-axi "* ]]; then
+    :
+  elif ! tool_version_at_least lavish-axi "$LAVISH_AXI_BOARD_MIN"; then
     echo "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
   elif ! tool_version_at_least lavish-axi "$LAVISH_AXI_MIN"; then
     echo "BOOTSTRAP_INFO: lavish-axi >=$LAVISH_AXI_MIN enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted"
   fi
-  if command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
+  if [[ "$unavailable_axi" != *" quota-axi "* ]] && command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
     echo "OUTDATED: quota-axi (installed: $(tool_version quota-axi); requires $FM_QUOTA_AXI_MIN; upgrade: $(upgrade_cmd quota-axi))"
   fi
-  if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
+  if [[ "$unavailable_axi" != *" tasks-axi "* ]] && command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
     echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
   fi
 }

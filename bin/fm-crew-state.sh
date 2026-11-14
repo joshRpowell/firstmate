@@ -1483,6 +1483,10 @@ if [ "$HAVE_RUN" = 1 ]; then
   RUN_ID_FIELD=""
   [ -z "$SELECTED_RUN_ID" ] || RUN_ID_FIELD="${SEP}run: $SELECTED_RUN_ID"
   RUN_DETAIL="$RUN_DETAIL$RUN_ID_FIELD"
+  # Elapsed durations are not progress; the native recency verdict is.
+  if [ "$RUN_STATE" = working ] && [ "$RUN_SOURCE" = full ] && nm_run_activity_is_recent; then
+    RUN_DETAIL="$RUN_DETAIL${SEP}run-activity: recent"
+  fi
 
   # Apply the terminal-reading precedence contract owned by header rule 2b.
   if { [ "$RUN_STATE" = "failed" ] || [ "$RUN_STATE" = "done" ]; } \

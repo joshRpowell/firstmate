@@ -2435,6 +2435,41 @@ busy_stream_snapshot_current() {  # <task> <observed snapshot>
 # captain themself for a verified hold. Only the captain-held verb takes the second
 # wording; a caller that reached the bounded cadence off pause tracking alone, with
 # no declaring verb left on the log, keeps the external-wait wording it always had.
+# Inspect declared validation waits after 30 minutes without observed native
+# activity or a changed run verdict. Probe once per minute across all backends.
+paused_validation_stalled() {  # <window> <task>
+  local win=$1 task=$2 last key probe marker line previous now since signature
+  last=$(status_declared_wait_line "$STATE/$task.status")
+  status_is_paused "$last" || return 1
+  case "$last" in *run*|*validation*|*no-mistakes*|*pipeline*) ;; *) return 1 ;; esac
+  key=$(window_key "$win")
+  probe="$STATE/.validation-probe-$key"
+  marker="$STATE/.validation-progress-$key"
+  if [ -f "$probe" ] && [ "$(age_of "$probe")" -lt 60 ]; then return 1; fi
+  : > "$probe"
+  line=$("$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || return 1
+  case "$line" in
+    'state: working · source: run-step · '*|'state: parked · source: run-step · '*|\
+    'state: failed · source: run-step · '*|'state: done · source: run-step · '*) ;;
+    *) return 1 ;;
+  esac
+  now=$(date +%s)
+  signature=$(printf '%s\n%s' "$last" "$line" | cksum)
+  previous=$(cat "$marker" 2>/dev/null || true)
+  since=${previous%% *}
+  if [ "${previous#* }" != "$signature" ] || [[ "$line" == *' · run-activity: recent'* ]]; then
+    printf '%s %s\n' "$now" "$signature" > "$marker"
+    rm -f "$STATE/.validation-stalled-$key"
+    return 1
+  fi
+  case "$since" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$((now - since))" -gt 1800 ] || return 1
+  resurface_absorbed "$win" "$STATE/.validation-stalled-$key" 0 \
+    "stale: $win (paused on validation with no run progress for $((now - since))s; inspect $task and its no-mistakes run)" \
+    "$signature" 0
+  return 0
+}
+
 handle_paused_stale() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age
   key=$(window_key "$win")
@@ -4289,6 +4324,7 @@ EOF
     # Steering-inbox loss detection runs before the secondmate stale
     # exemption below, because a mate's steers land in an inbox too.
     [ -z "$task" ] || inbox_steer_check "$w" "$task"
+    [ "$kind" != ship ] || paused_validation_stalled "$w" "$task" || true
     key=$(window_key "$w")
     last=$(status_declared_wait_line "$STATE/$task.status")
     if ! status_is_paused_or_captain_held "$last" && [ -e "$STATE/.paused-$key" ]; then
