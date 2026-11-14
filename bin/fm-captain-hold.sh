@@ -30,6 +30,7 @@
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
 #   fm-captain-hold.sh unbind <source-id>
 #   fm-captain-hold.sh binding <source-id>
+#   fm-captain-hold.sh register-report <origin-id> [<report-path>]
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
@@ -156,6 +157,17 @@
 # `--any-origin` stores the same `(any)` marker a plain `bind <source-id>`
 # stores. `binding` prints the stored value verbatim and `answers` accepts it,
 # so the process-event runner's feed seam is unchanged.
+#
+# `register-report` reads exactly one `## Captain calls` section containing a
+# fenced `json` array, supplied by the agent after reviewing the whole surface.
+# Each entry is {"id":"task-id","title":"Call title","reason":"Question and options"}.
+# Registration records waiting for an answer while continuing unrelated work
+# as the safe unanswered default; it never schedules an action.
+# An empty array explicitly attests none. Unknown fields, duplicate ids, malformed
+# sections and self references refuse before any hold is filed. This is structured
+# input, never inference from prose. Each call is filed through `hold --origin`,
+# then `complete` attests the inventory. Retries converge on the same task ids;
+# a partial failure leaves durable holds and can be retried without new rows.
 #
 # `complete` is the shared investigation and visual-review completion gate.
 # It attests, in the origin task's metadata, the reviewed inventory of
@@ -2088,6 +2100,57 @@ reconcile_note() {
   printf 'still-open: %s\n' "$id"
 }
 
+command_register_report() {
+  local origin=${1:-} report=${2:-} inventory row id title reason origin_id entry_id
+  local ids=(--none)
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { usage >&2; exit 2; }
+  validate_slug origin-id "$origin"
+  [ -n "$report" ] || report="$DATA/$origin/report.md"
+  [ -f "$report" ] || fail "report is absent: $report"
+  inventory=$(awk '
+    /^## Captain calls\r?$/ { sections++; inside=1; next }
+    inside && /^## / { inside=0 }
+    inside && /^```json\r?$/ { blocks++; capture=1; next }
+    inside && /^```\r?$/ { capture=0; next }
+    capture && inside { print }
+    END { if (sections != 1 || blocks != 1 || capture) exit 1 }
+  ' "$report") || fail "report needs one Captain calls section with one closed json fence"
+  printf '%s\n' "$inventory" | jq -es --arg origin "$origin" '
+    length == 1 and (.[0] | type == "array" and all(.[];
+      type == "object" and (keys == ["id", "reason", "title"]) and
+      (.id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+      .id != $origin and
+      (.title | type == "string" and length > 0 and (test("[\\r\\n]") | not)) and
+      (.reason | type == "string" and length > 0)) and
+    (map(.id) | length == (unique | length)))
+  ' >/dev/null || fail "invalid Captain calls inventory"
+  require_tasks_axi
+  origin_exists_here "$origin" || fail "origin $origin is not owned by the active home $FM_HOME"
+  origin_id=$(task_identity "$origin") || return $?
+  # Validate all ids before starting mutations, using the owner's slug policy.
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    validate_slug task-id "$id"
+    entry_id=$(task_identity "$id") || return $?
+    [ "$entry_id" != "$origin_id" ] || refuse_self_inventory "$origin" "$id"
+  done < <(printf '%s\n' "$inventory" | jq -r '.[].id')
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    id=$(printf '%s' "$row" | jq -r '.id')
+    title=$(printf '%s' "$row" | jq -r '.title')
+    reason=$(printf '%s' "$row" | jq -r '.reason')
+    # An answered call remains durable on replay; never reopen it.
+    if ! (verify_entry_durable "$origin" "$id" >/dev/null 2>&1); then
+      bash "$SCRIPT_DIR/fm-captain-hold.sh" hold "$id" --title "$title" \
+        --reason "$reason" --origin "$origin" \
+        --if-unanswered "Wait for an answer; continue unrelated work." || return $?
+    fi
+    # Keep the array nonempty even for --none, including under stock Bash 3.2.
+    if [ "${ids[0]}" = --none ]; then ids=("$id"); else ids+=("$id"); fi
+  done < <(printf '%s\n' "$inventory" | jq -c '.[]')
+  command_complete "$origin" "${ids[@]}"
+}
+
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
   local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
@@ -2416,6 +2479,7 @@ case "${1:-}" in
   bind) shift; command_bind "$@" ;;
   unbind) shift; command_unbind "$@" ;;
   binding) shift; command_binding "$@" ;;
+  register-report) shift; command_register_report "$@" ;;
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;

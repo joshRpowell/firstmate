@@ -33,3 +33,33 @@ FM_HOME="$TMP_ROOT" FM_STATE_OVERRIDE="$TMP_ROOT/state" \
 ' _ "$ROOT"
 
 pass "non-T3 inbox guard preserves no-target uncertainty and recorded busy/idle verdicts"
+
+# Exercise delivery policy independently of vendor busy glyphs: only the
+# attributed validation predicate is stubbed, while inbox bookkeeping is real.
+FM_HOME="$TMP_ROOT" FM_STATE_OVERRIDE="$TMP_ROOT/state" bash -eu -c '
+  . "$1/bin/fm-watch.sh"
+  task=validating
+  mkdir -p "$STATE/$task.inbox/handled"
+  fixture_rec="$STATE/$task.inbox/001.msg"
+  printf "pending instruction\n" > "$fixture_rec"
+  fm_task_inbox_due_action() { printf "ring %s" "$fixture_rec"; }
+  window_backend() { printf tmux; }
+  fm_backend_agent_state() { printf running; }
+  window_label() { printf worker; }
+  watcher_capture() { WATCHER_CAPTURE=busy; }
+  inbox_steer_busy() { return 0; }
+  crew_run_is_validating() { [ "$validating" = 1 ]; }
+  fm_wake_append() { printf "%s\n" "$*" >> "$STATE/alerts"; }
+  wake() { :; }
+  validating=1
+  for n in 1 2 3 4; do inbox_steer_check lab:worker "$task"; done
+  [ ! -f "$STATE/alerts" ]
+  [ -f "$fixture_rec" ]
+  [ ! -f "$STATE/$task.inbox/.busy-state" ]
+  validating=0
+  inbox_steer_check lab:worker "$task"
+  inbox_steer_check lab:worker "$task"
+  test -s "$STATE/alerts"
+  test -f "$fixture_rec"
+' _ "$ROOT"
+pass "own active validation defers busy doorbells without spending escalation budget; other busy work escalates"

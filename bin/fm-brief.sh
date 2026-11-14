@@ -720,7 +720,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 
 # Rules
 1. Never push to any remote and never open a PR.
-2. Stay inside this worktree; outside it, write only the report, status file below, and scratch output described here, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
+2. Stay inside this worktree; outside it, write only the report, status file below, and scratch output described here, except for the task's structured inventory registration through \`fm-captain-hold.sh register-report\`, exactly as specified under Definition of done.
    Scratch output, including big or sensitive copies, belongs in the private directory \`\$FM_SCRATCH\` names, never \`/tmp\`.
 $SCRATCH_DELETE_RULE
    Do not export \`TMPDIR\` as that directory for a command that starts a browser or other Unix-socket server: the socket path can exceed the roughly 107-byte limit and the program aborts. On Linux, run that command from inside the directory with \`TMPDIR=/proc/self/cwd\`, a short path to the same private location.
@@ -751,9 +751,9 @@ Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
 $LAVISH_LINE
 Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
-Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
-This exception permits only that command, not direct metadata edits, another task, or any backlog write.
-If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.
+As the final step before done, include the structured \`## Captain calls\` inventory in the report using the format owned by \`fm-captain-hold.sh --help\` (an empty JSON array explicitly attests none).
+Run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") register-report $(shell_quote "$ID")\` to file every call and pass the completion gate.
+This exception permits only that command for this task's report, not direct metadata edits or unrelated backlog writes.
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
 When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\` to the status file and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.

@@ -26,8 +26,9 @@ That default may only be waiting or keeping on with unrelated work, never an out
 The task id is the call's stable short name: name the call by it wherever it is listed for the captain, and resolve an answer that names it to that task.
 A list position is never a name, so an answer such as "3 merge" that names only a position is clarified against the call it names, never resolved by counting the latest list.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.
-A scout may attest its own empty inventory only through the narrow command exception in its generated brief's Definition of done.
-For a non-empty inventory or a refused command, the scout reports to firstmate rather than writing metadata or backlog records.
+A scout registers its structured report inventory through `bin/fm-captain-hold.sh register-report` as the final step before done, under the narrow command exception in its generated brief.
+Firstmate may use the same idempotent command to file all listed calls and attest completion in one invocation; the script's help owns the inventory format.
+For a refused command, the scout reports to firstmate rather than writing metadata or backlog records directly.
 A completed investigation and an ended visual review use this same owner and completion command; a visual tool, including Lavish, never owns a parallel completion policy.
 Run the command in the originating work's authoritative `FM_HOME`; secondmate-owned work registers in that secondmate home's backlog, and a question already held anywhere is never re-registered as a second row.
 Do not close a captain-held task merely because the originating investigation completed, its report was archived, its visual review ended, or its task was torn down.

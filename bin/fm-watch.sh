@@ -16,6 +16,8 @@
 # beyond FM_PAUSE_RESURFACE_SECS cannot extend the ordinary recheck cadence, and
 # while an away record (state/.afk-contract, never quiet mode's) exists an
 # item held for the captain is never rechecked at all, in either posture.
+# Recorded review parks leave pane supervision to fm-park.sh tick; a delivered
+# done status with a registered PR check leaves idle wakes to that check.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
 # on every wake. Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
@@ -642,6 +644,12 @@ inbox_steer_check() {  # <window> <task>
   tail40=$WATCHER_CAPTURE
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
     [ "$verb" != retry ] || return 0
+    # The attributed running/fixing run explains busy without consuming the
+    # stuck-busy budget. A parked, failed or foreign run cannot suppress it.
+    if crew_run_is_validating "$task" >/dev/null; then
+      fm_task_inbox_clear_busy "$STATE" "$task" || return 1
+      return 0
+    fi
     if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
@@ -4340,6 +4348,11 @@ EOF
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
+    # Review parking deliberately stops the worker; its tick owns readiness
+    # changes and relaunch, so pane churn must not generate idle wakes.
+    if [ -f "$STATE/$task.review-park" ]; then
+      continue
+    fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
@@ -4408,6 +4421,15 @@ EOF
               date +%s > "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
+            elif [ "$kind" = ship ] && [ -x "$STATE/$task.check.sh" ] \
+              && [ -n "$(fm_meta_get "$STATE/$task.meta" pr)" ] \
+              && [ "$(status_line_verb "$(status_current_line "$STATE/$task.status" ship)")" = "done" ]; then
+              # The ready status was delivered by the signal scan; the registered
+              # PR check owns degradation and merge wakes from here.
+              printf '%s' "$h" > "$sf"
+              wedge_episode_end "$key" 0 1
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (ready for review, watched by registered PR check): $w"
             elif captain_call_stale_bound "$key" "$task"; then
               # The line is captain-relevant and stays so, but the backlog says
               # the captain already holds this work: further NEW pane hashes with

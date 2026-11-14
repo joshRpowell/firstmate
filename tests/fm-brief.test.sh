@@ -1116,19 +1116,18 @@ test_scout_completion_write_exception_is_task_scoped() {
     FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" sample --scout >/dev/null \
       || fail "scout completion scaffold failed"
     brief="$home/data/$id/brief.md"
-    command="FM_HOME='$home' bash '$ROOT/bin/fm-captain-hold.sh' complete '$id' --none"
-    assert_grep "except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done." "$brief" \
+    command="FM_HOME='$home' bash '$ROOT/bin/fm-captain-hold.sh' register-report '$id'"
+    assert_grep "except for the task's structured inventory registration through \`fm-captain-hold.sh register-report\`, exactly as specified under Definition of done." "$brief" \
       "scout outside-write rule did not name its exact completion gate"
-    assert_grep "Only when the reviewed inventory is empty, run \`$command\`." "$brief" \
-      "scout did not receive the empty-inventory command for its own task and home"
-    assert_grep 'This exception permits only that command, not direct metadata edits, another task, or any backlog write.' "$brief" \
+    assert_grep "Run \`$command\` to file every call and pass the completion gate." "$brief" \
+      "scout did not receive the inventory command for its own task and home"
+    assert_grep "This exception permits only that command for this task's report, not direct metadata edits or unrelated backlog writes." "$brief" \
       "scout completion exception granted broader write authority"
-    assert_grep 'If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.' "$brief" \
-      "scout was instructed to write a non-empty inventory itself"
+    assert_grep 'As the final step before done' "$brief" "scout inventory was not a final step"
     assert_grep 'If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.' "$brief" \
       "scout was allowed to bypass a refused completion"
   done
-  pass "fm-brief.sh: scouts may attest only their own empty inventory through the guarded command"
+  pass "fm-brief.sh: scouts register only their own structured inventory through the guarded command"
 }
 
 # A scout brief offers the Lavish review loop for every compatible board version,

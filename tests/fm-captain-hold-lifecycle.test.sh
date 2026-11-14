@@ -4774,6 +4774,20 @@ SH
       fi
       assert_grep 'cannot be its own captain-call inventory entry' "$home/self.err" \
         "the alias refusal did not identify self-inventory"
+      if [ "$origin" != "$entry" ]; then
+        mkdir -p "$home/data/$origin"
+        # shellcheck disable=SC2016 # literal Markdown fence backticks
+        printf '## Captain calls\n```json\n[{"id":"unfiled-alias","title":"Keep absent","reason":"Choose?"},{"id":"%s","title":"Origin","reason":"Choose?"}]\n```\n' "$entry" \
+          > "$home/data/$origin/report.md"
+        if run_captain "$home" register-report "$origin" > "$home/report.out" 2> "$home/report.err"; then
+          fail "report registration accepted an aliased origin"
+        fi
+        assert_grep 'cannot be its own captain-call inventory entry' "$home/report.err" \
+          "report registration did not compare backend identities"
+        if tasks_in "$home" show unfiled-alias >/dev/null 2>&1; then
+          fail "aliased self-inventory mutated the backlog before refusing"
+        fi
+      fi
       printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$entry" >> "$home/state/$origin.meta"
       if run_captain "$home" verify "$origin" > "$home/verify.out" 2> "$home/verify.err"; then
         fail "verify accepted aliased self-inventory $origin/$entry"
@@ -5115,6 +5129,53 @@ EOF
     || fail "teardown refused a scout whose answered call was archived to the user-configured location: $(cat "$home/userconfig-teardown.err")"
   pass "an answered captain call archived to a user-configured location still satisfies the completion gate"
 }
+
+test_register_report_inventory() {
+  local home report
+  home=$(make_home report-inventory)
+  write_origin_meta "$home" report-scout
+  mkdir -p "$home/data/report-scout"
+  report="$home/data/report-scout/report.md"
+  cat > "$report" <<'EOF'
+# Findings
+Nothing requires a choice.
+## Captain calls
+```json
+[]
+```
+EOF
+  run_captain "$home" register-report report-scout >/dev/null || fail "empty report inventory refused"
+  run_captain "$home" verify report-scout >/dev/null || fail "empty report inventory did not pass gate"
+  cat > "$report" <<'EOF'
+# Findings
+## Captain calls
+```json
+[{"id":"report-choice","title":"Choose scope","reason":"Small or large?"},
+ {"id":"report-timing","title":"Choose timing","reason":"Now or later?"}]
+```
+EOF
+  run_captain "$home" register-report report-scout >/dev/null || fail "report calls not registered"
+  run_captain "$home" register-report report-scout >/dev/null || fail "report retry not idempotent"
+  run_captain "$home" verify report-scout >/dev/null || fail "report calls did not pass gate"
+  run_captain "$home" open report-choice || fail "first call not held"
+  run_captain "$home" open report-timing || fail "second call not held"
+  cat > "$report" <<'EOF'
+## Captain calls
+```json
+[{"id":"must-not-create","title":"Valid first row","reason":"Choose?"},
+ {"id":"report-scout","title":"Invalid self row","reason":"Choose?"}]
+```
+EOF
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "self inventory accepted"; fi
+  if tasks_in "$home" show must-not-create >/dev/null 2>&1; then fail "invalid inventory partially mutated backlog"; fi
+  printf '# No inventory\n' > "$report"
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "missing inventory accepted"; fi
+  printf '## Captain calls\n```json\n[]\n' > "$report"
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "unclosed inventory accepted"; fi
+  pass "report inventories attest none, register multiple calls idempotently and fail closed"
+}
+
+test_register_report_inventory
 
 test_hold_reason_round_trips_awkward_characters
 test_hold_origins_follow_backend_holds

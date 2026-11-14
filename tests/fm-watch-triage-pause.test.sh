@@ -425,6 +425,39 @@ parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absor
   return 0
 }
 
+# A recorded review park is already owned by the PR tick; neither status
+# wording nor a new idle-pane hash should create another supervisor wake.
+test_review_park_owns_idle_wakes() {
+  local dir state fakebin out capture window key text
+  dir=$(make_case review-park-idle); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; window=test:fm-review
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/review.meta"
+  printf 'done: ready, awaiting merge word\n' > "$state/review.status"
+  seen_sig "$state/review.status" > "$state/.seen-review_status"
+  printf 'pending=1\n' > "$state/review.review-park"
+  key=$(watch_window_key "$window")
+  for text in 'finished 1' 'finished 2'; do
+    printf '%s' "$text" > "$capture"
+    hash_text "$text" > "$state/.hash-$key"
+    printf '1\n' > "$state/.count-$key"
+    parked_watch_round "$state" "$fakebin" "$out" "$capture" "$window" absorb \
+      || fail "recorded review park raised an idle wake"
+  done
+  # Without a park record, the registered PR checker still owns a delivered
+  # done status. Changing pane contents must not announce ready again.
+  rm -f "$state/review.review-park"
+  printf 'pr=https://github.com/example/sample/pull/1\n' >> "$state/review.meta"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$state/review.check.sh"
+  chmod +x "$state/review.check.sh"
+  printf 'ready again' > "$capture"
+  hash_text 'ready again' > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture" "$window" absorb \
+    || fail "registered ready PR raised an idle wake"
+  assert_no_grep 'stale:' "$out" "review park generated repeated idle wakes"
+  pass "recorded review park leaves pane idle supervision to its owner"
+}
+
 # --- a live worker parked on a declared wait: pane churn must not re-alarm ----
 # The 2026-08/09 alarm loop, in both observed forms - a worker parked on the
 # CAPTAIN (captain-held, five consecutive alarms) and one parked on the PIPELINE
@@ -1543,6 +1576,7 @@ fi
 fm_test_run \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
+  test_review_park_owns_idle_wakes \
   test_nonterminal_stale_paused_absorbed_then_resurfaced \
   test_paused_validation_no_progress_bound \
   test_exited_declared_pause_is_bounded_but_live_gate_surfaces \
