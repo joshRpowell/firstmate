@@ -779,8 +779,8 @@ GITHUB_TOKEN=ghp_supersecretvalue" \
   assert_grep 'unrecordable' "$home/state/.startup-network.timings" \
     "free text was silently dropped instead of being marked unrecordable"
   lines=$(grep -c . "$home/state/.startup-network.timings")
-  [ "$lines" -eq 2 ] \
-    || fail "one sweep record plus the stage total should be 2 lines, got $lines"
+  [ "$lines" -eq 4 ] \
+    || fail "sweep, summary, inactive scan, and stage total should be 4 lines, got $lines"
 
   # The step itself is still measured - only its untrustworthy label is refused,
   # so a sweep that mislabels itself still shows up as time spent.
@@ -881,3 +881,31 @@ test_a_bounded_run_still_publishes_the_timings_it_managed_to_record
 test_the_timing_artifact_cannot_carry_a_command_line_or_forge_records
 test_a_held_publish_lock_cannot_keep_the_worker_alive_past_its_budget
 echo "# fm-startup-network.test.sh: all assertions passed"
+
+# Publication can be slow without preventing the probes from starting. The
+# writer waits for evidence from bootstrap, so serial scheduling cannot pass.
+rec=$(new_world summary-probe-concurrency)
+IFS='|' read -r home root log <<EOF_WORLD
+$rec
+EOF_WORLD
+printf '%s\n' $$ > "$home/state/.lock"
+rm -f "$root/bin/fm-home-summary-refresh.sh"
+cat > "$root/bin/fm-home-summary-refresh.sh" <<'SH'
+#!/usr/bin/env bash
+i=0
+while [ "$i" -lt 100 ]; do
+  if [ -s "${FM_FAKE_BOOTSTRAP_LOG:?}" ]; then
+    printf 'observed\n' > "$FM_HOME/state/summary-saw-probes"
+    exit 0
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+exit 1
+SH
+chmod +x "$root/bin/fm-home-summary-refresh.sh"
+FM_FAKE_BOOTSTRAP_LOG="$log" run_stage "$home" "$root" run --locked 1
+assert_present "$home/state/summary-saw-probes" 'summary publication blocked the deferred probes'
+assert_grep $'phase\thome-summary\t' "$home/state/.startup-network.timings" 'summary publication was not timed'
+assert_grep $'phase\tinactive-reconcile\t' "$home/state/.startup-network.timings" 'inactive reconciliation was not timed'
+pass 'fm-startup-network: summary publication runs alongside probes and both phases are timed'

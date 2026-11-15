@@ -1975,11 +1975,13 @@ fm_local_firstmate_state_dirs() {  # <first-state>
 # fresh spawn evaluates under it on every backend.
 #
 # It is anchored in the local root home's state directory so that every home on
-# this machine that can reach the same pool - the root, and each secondmate home
-# below it, including a remote-seeded home and its own local descendants -
+# this machine that can clone the same project - the root, and each secondmate
+# home below it, including a remote-seeded home and its own local descendants -
 # derives the identical path. Its identity is the project's resolved origin, so
-# separate clones of one origin share a single lock; an origin-less local-only
-# project falls back to its own worktree top instead of failing to resolve.
+# separate clones of one origin share a single lock and one capacity count even
+# though each home allocates from its own pool (fm_treehouse_home_root); an
+# origin-less local-only project falls back to its own worktree top instead of
+# failing to resolve.
 fm_treehouse_project_lock_path() {  # <project-dir>
   local project=$1 root origin identity hash top
   [ -d "$project" ] || return 1
@@ -2000,6 +2002,34 @@ fm_treehouse_project_lock_path() {  # <project-dir>
   hash=$(printf '%s' "$identity" | git hash-object --stdin 2>/dev/null) || return 1
   [ -d "$root/state" ] || return 1
   printf '%s/.treehouse-project-%s.lock\n' "$root/state" "$hash"
+}
+
+# The Treehouse root a home's crewmate spawns allocate from, passed to `treehouse
+# get --root`. Treehouse names a pool <clone basename>-<hash of origin URL> under
+# its root (~/.treehouse by default), so the main home's clone and a secondmate's
+# clone of one origin would share a pool, and a secondmate spawn would be handed
+# a worktree of the main home's clone. The local root home (fm_firstmate_root_home)
+# prints nothing and keeps Treehouse's own default root exactly as before; every
+# other home gets $HOME/.treehouse-homes/<parent basename>-<home basename>-<hash
+# of the home's real path>, so its pools hold only worktrees of its own clones and
+# two homes never share a key. The root deliberately sits outside the home: a
+# home is a firstmate checkout whose CLAUDE.md imports the supervisor AGENTS.md,
+# and a worktree below it would make every Claude worker there ask to load that
+# import as an external file. Nothing else needs the root: `treehouse return
+# <path>` and fm_treehouse_pool_slot both resolve the pool from the slot path
+# itself, so a slot allocated under an earlier root still returns to its pool.
+fm_treehouse_home_root() {  # <home>
+  local home=$1 root user_home hash name parent
+  home=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P) || return 1
+  root=$(fm_firstmate_root_home "$home") || return 1
+  [ "$root" != "$home" ] || return 0
+  case "${HOME:-}" in /*) ;; *) return 1 ;; esac
+  user_home=$(CDPATH='' cd -- "$HOME" 2>/dev/null && pwd -P) || return 1
+  hash=$(printf '%s' "$home" | git hash-object --stdin 2>/dev/null) || return 1
+  parent=${home%/*}
+  name="${parent##*/}-${home##*/}"
+  name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
+  printf '%s/.treehouse-homes/%s-%s\n' "$user_home" "$name" "${hash:0:12}"
 }
 
 # A Treehouse slot has the managed pool's fixed <pool>/<slot>/<repo> layout.

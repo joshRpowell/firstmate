@@ -21,7 +21,9 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--if-unanswered <text>] [--deadline YYYY-MM-DD|YYYY-MM-DDTHH:MMZ|none]
+#   fm-captain-hold.sh merge-target <task-id> <pr-url>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -30,6 +32,7 @@
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
 #   fm-captain-hold.sh unbind <source-id>
 #   fm-captain-hold.sh binding <source-id>
+#   fm-captain-hold.sh register-report <origin-id> [<report-path>]
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
@@ -58,6 +61,21 @@
 # `--until` records the captain's own deferral date through `tasks-axi hold
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
+# `--if-unanswered` records, on a `Captain hold if unanswered:` header line,
+# what happens if the captain never answers, and `--deadline` records the UTC
+# date or time by which the answer matters on a `Captain hold deadline:` line
+# (`none` removes it). Both are optional: a hold without them still works.
+# They are presentation data only - nothing in this repo acts on either one,
+# so a deadline passing changes no state and the stated default can only ever
+# be the fleet continuing to wait. Repeating an active hold keeps a value it
+# does not replace; a new hold lifecycle starts without the previous ones.
+#
+# `merge-target` is a read-only pre-relay check. It refuses unless a fresh forge
+# read proves the URL is still open. It prints an existing live
+# pr-<number>-merge captain hold when its record names that exact URL, otherwise
+# the work task id. A colliding live hold for another URL is refused. Use the
+# printed identity for the single merge card, never hold both identities.
+# This command does not release historical duplicate holds or create a hold.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes and
@@ -141,6 +159,17 @@
 # `--any-origin` stores the same `(any)` marker a plain `bind <source-id>`
 # stores. `binding` prints the stored value verbatim and `answers` accepts it,
 # so the process-event runner's feed seam is unchanged.
+#
+# `register-report` reads exactly one `## Captain calls` section containing a
+# fenced `json` array, supplied by the agent after reviewing the whole surface.
+# Each entry is {"id":"task-id","title":"Call title","reason":"Question and options"}.
+# Registration records waiting for an answer while continuing unrelated work
+# as the safe unanswered default; it never schedules an action.
+# An empty array explicitly attests none. Unknown fields, duplicate ids, malformed
+# sections and self references refuse before any hold is filed. This is structured
+# input, never inference from prose. Each call is filed through `hold --origin`,
+# then `complete` attests the inventory. Retries converge on the same task ids;
+# a partial failure leaves durable holds and can be retried without new rows.
 #
 # `complete` is the shared investigation and visual-review completion gate.
 # It attests, in the origin task's metadata, the reviewed inventory of
@@ -933,6 +962,83 @@ restore_hold_body() {  # <task-id> <shown-original-body>
   rm -f -- "$tmp"
 }
 
+# A hold's annotations form the header of its body: the contiguous
+# `Captain hold <label>: <value>` lines directly after the hold-set stamp, with
+# blank lines skipped. A line left by an earlier, answered lifecycle sits below
+# that lifecycle's resolution record, outside the header, so it is history and
+# never read as current. bin/fm-fleet-snapshot.sh reads the same header.
+HOLD_ANNOTATION_LABELS='origin|if unanswered|deadline'
+
+body_hold_annotation() {  # <decoded-task-body> <label>
+  printf '%s\n' "$1" | awk -v label="Captain hold $2: " -v labels="$HOLD_ANNOTATION_LABELS" '
+    NR == 1 { next }
+    /^[[:space:]]*$/ { next }
+    $0 ~ ("^Captain hold (" labels "): ") {
+      if (index($0, label) == 1) { print substr($0, length(label) + 1); exit }
+      next
+    }
+    { exit }'
+}
+
+# Replace one annotation in the header (an empty value removes it) and write
+# the header back in canonical label order, ahead of the untouched rest.
+write_hold_annotation() {  # <task-id> <shown-body> <label> <value-or-empty>
+  local id=$1 body=$2 label=$3 value=$4 new_body tmp
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the existing body for $id"
+  [ -n "$(body_hold_set_timestamp "$body")" ] \
+    || fail "task $id lost its hold-set stamp before its $label was recorded"
+  new_body=$(printf '%s\n' "$body" | awk -v target="$label" -v value="$value" -v labels="$HOLD_ANNOTATION_LABELS" '
+    function flush(   n, order, i) {
+      if (flushed) return
+      flushed = 1
+      if (value != "") seen[target] = value; else delete seen[target]
+      n = split(labels, order, "|")
+      for (i = 1; i <= n; i++) if (order[i] in seen) print "Captain hold " order[i] ": " seen[order[i]]
+    }
+    NR == 1 { print; header = 1; next }
+    header && /^[[:space:]]*$/ { next }
+    header && $0 ~ ("^Captain hold (" labels "): ") {
+      key = substr($0, 14); sub(/: .*/, "", key)
+      if (!(key in seen)) seen[key] = substr($0, 14 + length(key) + 2)
+      next
+    }
+    header { flush(); header = 0; print ""; print; next }
+    { print }
+    END { flush() }')
+  [ "$new_body" != "$body" ] || return 0
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-annotation.XXXXXX") \
+    || fail "cannot stage the hold $label"
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    fail "cannot stage the hold $label for $id"
+  fi
+  if ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record the hold $label on $id"
+  fi
+  rm -f -- "$tmp"
+}
+
+# A deadline is a UTC calendar date, optionally with a UTC time of day.
+validate_deadline() {  # <value>
+  local value=$1 y m d hh=0 mm=0 days
+  [[ $value =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})(T([0-9]{2}):([0-9]{2})Z)?$ ]] \
+    || fail "--deadline must be YYYY-MM-DD or YYYY-MM-DDTHH:MMZ (UTC), or none: $value"
+  y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+  if [ -n "${BASH_REMATCH[4]}" ]; then
+    hh=$((10#${BASH_REMATCH[5]})) mm=$((10#${BASH_REMATCH[6]}))
+  fi
+  case "$m" in
+    1|3|5|7|8|10|12) days=31 ;;
+    4|6|9|11) days=30 ;;
+    2) if { [ $((y % 4)) -eq 0 ] && [ $((y % 100)) -ne 0 ]; } || [ $((y % 400)) -eq 0 ]; then days=29; else days=28; fi ;;
+    *) fail "--deadline names no calendar month: $value" ;;
+  esac
+  [ "$d" -ge 1 ] && [ "$d" -le "$days" ] && [ "$hh" -le 23 ] && [ "$mm" -le 59 ] \
+    || fail "--deadline names no calendar date or time: $value"
+}
+
 refuse_self_inventory() {
   local origin=$1 entry=$2 meta="$STATE/$1.meta"
   if list_has_key "$(meta_value "$meta" decision_keys)" "$entry"; then
@@ -1116,9 +1222,31 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+command_merge_target() {  # <task-id> <pr-url>
+  [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+  local id=$1 url=$2 candidate show
+  validate_slug task-id "$id"
+  # shellcheck source=bin/fm-pr-lib.sh
+  . "$SCRIPT_DIR/fm-pr-lib.sh"
+  fm_pr_ready_is_open "$url" || fail "review is not proven open; do not relay ready: $url"
+  candidate="pr-$FM_PR_NUMBER-merge"
+  require_tasks_axi
+  if command_open "$candidate"; then
+    task_show "$candidate" || fail "merge call $candidate could not be read"
+    show=$(printf '%s\n' "$TASK_SHOW_OUTPUT" | fm_hold_reason_decode_stream toon) \
+      || fail "merge call $candidate could not be decoded"
+    case "$show" in
+      *"$url"[^[:alnum:]]*|*"$url") printf '%s\n' "$candidate"; return 0 ;;
+      *) fail "live merge call $candidate does not name $url; reconcile its identity before relaying" ;;
+    esac
+  fi
+  printf '%s\n' "$id"
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local if_unanswered='' deadline='' if_unanswered_set=0 deadline_set=0 label
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1128,11 +1256,20 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --if-unanswered) shift; if_unanswered=${1:-}; if_unanswered_set=1 ;;
+      --deadline) shift; deadline=${1:-}; deadline_set=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ "$if_unanswered_set" = 1 ]; then
+    validate_one_line if-unanswered "$if_unanswered"
+    [ "${#if_unanswered}" -le 300 ] || fail "--if-unanswered must be at most 300 characters"
+  fi
+  if [ "$deadline_set" = 1 ]; then
+    if [ "$deadline" = none ]; then deadline=''; else validate_deadline "$deadline"; fi
+  fi
   [ -n "$reason" ] || fail "reason must not be empty"
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
@@ -1204,6 +1341,22 @@ command_hold() {
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
+  # A new hold lifecycle starts without the previous question's annotations;
+  # repeating an active hold keeps whatever this call does not replace.
+  [ "$preserve_hold_set" = 1 ] || { if_unanswered_set=1; deadline_set=1; }
+  if [ "$if_unanswered_set" = 1 ] || [ "$deadline_set" = 1 ]; then
+    task_show_or_fail "$id" "task $id disappeared while recording its hold annotations"
+    for label in 'if unanswered' deadline; do
+      if [ "$label" = deadline ]; then
+        [ "$deadline_set" = 1 ] || continue
+        write_hold_annotation "$id" "$(show_field "$show" body)" deadline "$deadline" || exit $?
+      else
+        [ "$if_unanswered_set" = 1 ] || continue
+        write_hold_annotation "$id" "$(show_field "$show" body)" 'if unanswered' "$if_unanswered" || exit $?
+      fi
+      task_show_or_fail "$id" "task $id disappeared while recording its hold $label"
+    done
+  fi
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind captain --until "$until" >/dev/null \
       || hold_status=$?
@@ -2096,6 +2249,57 @@ reconcile_note() {
   printf 'still-open: %s\n' "$id"
 }
 
+command_register_report() {
+  local origin=${1:-} report=${2:-} inventory row id title reason origin_id entry_id
+  local ids=(--none)
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { usage >&2; exit 2; }
+  validate_slug origin-id "$origin"
+  [ -n "$report" ] || report="$DATA/$origin/report.md"
+  [ -f "$report" ] || fail "report is absent: $report"
+  inventory=$(awk '
+    /^## Captain calls\r?$/ { sections++; inside=1; next }
+    inside && /^## / { inside=0 }
+    inside && /^```json\r?$/ { blocks++; capture=1; next }
+    inside && /^```\r?$/ { capture=0; next }
+    capture && inside { print }
+    END { if (sections != 1 || blocks != 1 || capture) exit 1 }
+  ' "$report") || fail "report needs one Captain calls section with one closed json fence"
+  printf '%s\n' "$inventory" | jq -es --arg origin "$origin" '
+    length == 1 and (.[0] | type == "array" and all(.[];
+      type == "object" and (keys == ["id", "reason", "title"]) and
+      (.id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+      .id != $origin and
+      (.title | type == "string" and length > 0 and (test("[\\r\\n]") | not)) and
+      (.reason | type == "string" and length > 0)) and
+    (map(.id) | length == (unique | length)))
+  ' >/dev/null || fail "invalid Captain calls inventory"
+  require_tasks_axi
+  origin_exists_here "$origin" || fail "origin $origin is not owned by the active home $FM_HOME"
+  origin_id=$(task_identity "$origin") || return $?
+  # Validate all ids before starting mutations, using the owner's slug policy.
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    validate_slug task-id "$id"
+    entry_id=$(task_identity "$id") || return $?
+    [ "$entry_id" != "$origin_id" ] || refuse_self_inventory "$origin" "$id"
+  done < <(printf '%s\n' "$inventory" | jq -r '.[].id')
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    id=$(printf '%s' "$row" | jq -r '.id')
+    title=$(printf '%s' "$row" | jq -r '.title')
+    reason=$(printf '%s' "$row" | jq -r '.reason')
+    # An answered call remains durable on replay; never reopen it.
+    if ! (verify_entry_durable "$origin" "$id" >/dev/null 2>&1); then
+      bash "$SCRIPT_DIR/fm-captain-hold.sh" hold "$id" --title "$title" \
+        --reason "$reason" --origin "$origin" \
+        --if-unanswered "Wait for an answer; continue unrelated work." || return $?
+    fi
+    # Keep the array nonempty even for --none, including under stock Bash 3.2.
+    if [ "${ids[0]}" = --none ]; then ids=("$id"); else ids+=("$id"); fi
+  done < <(printf '%s\n' "$inventory" | jq -c '.[]')
+  command_complete "$origin" "${ids[@]}"
+}
+
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
   local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
@@ -2417,12 +2621,14 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
+  merge-target) shift; command_merge_target "$@" ;;
   answer) shift; command_answer "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
   bind) shift; command_bind "$@" ;;
   unbind) shift; command_unbind "$@" ;;
   binding) shift; command_binding "$@" ;;
+  register-report) shift; command_register_report "$@" ;;
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;

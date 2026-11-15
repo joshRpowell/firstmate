@@ -150,9 +150,11 @@ SH
   if [ -d /proc ] && [ -r /proc/loadavg ]; then
     for e in /proc/*; do
       n=${e##*/}
-      case "$n" in meminfo|*[!0-9]*) [ "$n" = meminfo ] || ln -s "$e" "$case_dir/proc/$n" 2>/dev/null ;; esac
+      case "$n" in meminfo|vmstat|*[!0-9]*) [ "$n" = meminfo ] || [ "$n" = vmstat ] || ln -s "$e" "$case_dir/proc/$n" 2>/dev/null ;; esac
     done
   fi
+  # Deterministic admission must not read this host's live swap-in counter.
+  printf 'pswpin 0\n' > "$case_dir/proc/vmstat"
   set_mem "$case_dir" 13
   set_power "$case_dir" ac
   printf '%s\n' "$case_dir"
@@ -197,9 +199,9 @@ probe_env() {  # <case-dir> <command...>: run with this case's probes and inject
   local case_dir=$1
   shift
   if [ -e "$case_dir/real-processes" ] || [ ! -r /proc/loadavg ]; then
-    PATH="$case_dir/fakebin:$PATH" FM_SYS_ROOT_OVERRIDE="$case_dir/sys" "$@"
+    PATH="$case_dir/fakebin:$PATH" FM_SCRATCH_ROOT="$case_dir/task-scratch" FM_SYS_ROOT_OVERRIDE="$case_dir/sys" "$@"
   else
-    PATH="$case_dir/fakebin:$PATH" FM_SYS_ROOT_OVERRIDE="$case_dir/sys" FM_PROC_ROOT_OVERRIDE="$case_dir/proc" "$@"
+    PATH="$case_dir/fakebin:$PATH" FM_SCRATCH_ROOT="$case_dir/task-scratch" FM_SYS_ROOT_OVERRIDE="$case_dir/sys" FM_PROC_ROOT_OVERRIDE="$case_dir/proc" "$@"
   fi
 }
 

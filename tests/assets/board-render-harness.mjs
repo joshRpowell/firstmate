@@ -5,7 +5,10 @@
 // Usage: node board-render-harness.mjs <built-board.html>
 // Prints one JSON document:
 //   { stats:[{n,label}], captains_call:[text], underway:[{title,sub,badges}],
-//     charted:[{title,sub,badges,pickable}], empty, more, error }
+//     charted:[{title,sub,badges,pickable}], empty, more,
+//     calls:[{title,badges,ctx:{k:v}}], standing:{hidden,rows,prompts}, error }
+// standing.prompts holds the queued answer context of every standing-call
+// button, each clicked once after render.
 import { readFileSync } from "node:fs";
 
 const html = readFileSync(process.argv[2], "utf8");
@@ -24,8 +27,10 @@ class Node {
     this.type = "";
     this.value = "";
     this.checked = false;
+    this.listeners = {};
     this.classList = {
       add: (c) => { this.className = (this.className + " " + c).trim(); },
+      remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x !== c).join(" "); },
       contains: (c) => this.className.split(/\s+/).includes(c),
       toggle: (c, force) => {
         const classes = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -44,7 +49,7 @@ class Node {
   set textContent(v) { this._text = String(v); this.children = []; }
   appendChild(n) { n.parentNode = this; this.children.push(n); return n; }
   setAttribute(k, v) { this.attributes[k] = v; }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   querySelectorAll(sel) {
     const want = sel.replace(/^\./, "").replace(/:checked$/, "");
     const checkedOnly = sel.endsWith(":checked");
@@ -85,7 +90,8 @@ globalThis.document = {
     return byId.get(id);
   },
 };
-globalThis.window = {};
+const prompts = [];
+globalThis.window = { lavish: { queuePrompt: (text, ctx) => prompts.push(ctx.data) } };
 globalThis.TextEncoder = TextEncoder;
 
 const script = html.slice(html.indexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
@@ -132,5 +138,33 @@ const errorText = [...byId.entries()]
 const empty = ch.children.filter((c) => c.className.includes("bb-empty")).map((c) => c.textContent);
 const more = ch.children.filter((c) => c.className.includes("bb-morechip")).map((c) => c.textContent);
 
+const deck = byId.get("bb-call") || new Node("div");
+const findAll = (n, cls) => {
+  const out = [];
+  const walk = (m) => { for (const c of m.children) { if (c.className.split(/\s+/).includes(cls)) out.push(c); walk(c); } };
+  walk(n);
+  return out;
+};
+const calls = deck.children
+  .filter((c) => c.className.includes("bb-decision"))
+  .map((card) => {
+    const ctx = {};
+    for (const row of findAll(card, "bb-ctx__row")) ctx[row.children[0].textContent] = row.children[1].textContent;
+    return {
+      title: findAll(card, "bb-decision__title")[0]?.textContent ?? "",
+      badges: badgesOf(findAll(card, "bb-decision__top")[0] || new Node("div")),
+      ctx,
+    };
+  });
+
+const sc = byId.get("bb-standing") || new Node("div");
+const standingRows = rowsOf(sc);
+for (const b of findAll(sc, "fm-btn")) for (const fn of b.listeners.click || []) fn({ preventDefault() {} });
+const standing = {
+  hidden: (byId.get("bb-standing-section") || { hidden: true }).hidden,
+  rows: standingRows,
+  prompts,
+};
+
 process.stdout.write(
-  JSON.stringify({ stats, captains_call, underway, charted, empty, more, error: errorText }) + "\n");
+  JSON.stringify({ stats, captains_call, underway, charted, empty, more, calls, standing, error: errorText }) + "\n");

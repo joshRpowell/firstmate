@@ -114,6 +114,7 @@ FM_BEARINGS_GATES=${FM_BEARINGS_GATES:-20}
 FM_BEARINGS_REPORTS=${FM_BEARINGS_REPORTS:-20}
 FM_BEARINGS_RECORDED_PRS=${FM_BEARINGS_RECORDED_PRS:-20}
 FM_BEARINGS_UNHEALTHY=${FM_BEARINGS_UNHEALTHY:-20}
+FM_BEARINGS_STANDING_CALLS=${FM_BEARINGS_STANDING_CALLS:-20}
 FM_BEARINGS_PR_REPOS=${FM_BEARINGS_PR_REPOS:-10}
 FM_BEARINGS_PR_LIMIT=${FM_BEARINGS_PR_LIMIT:-20}
 FM_BEARINGS_PR_TIMEOUT=${FM_BEARINGS_PR_TIMEOUT:-20}
@@ -130,6 +131,7 @@ validate_bound FM_BEARINGS_GATES "$FM_BEARINGS_GATES"
 validate_bound FM_BEARINGS_REPORTS "$FM_BEARINGS_REPORTS"
 validate_bound FM_BEARINGS_RECORDED_PRS "$FM_BEARINGS_RECORDED_PRS"
 validate_bound FM_BEARINGS_UNHEALTHY "$FM_BEARINGS_UNHEALTHY"
+validate_bound FM_BEARINGS_STANDING_CALLS "$FM_BEARINGS_STANDING_CALLS"
 validate_bound FM_BEARINGS_PR_REPOS "$FM_BEARINGS_PR_REPOS"
 validate_bound FM_BEARINGS_PR_LIMIT "$FM_BEARINGS_PR_LIMIT"
 
@@ -150,9 +152,16 @@ remote homes under one shared snapshot budget and may refresh the parent-side ca
 Default fields: schema, home, generated, prs, in_flight{id,kind,state,repo,name,doing},
   secondmates{id,state,doing,provenance,freshness,age_seconds,contradiction,reason},
   secondmate_reconcile{id,spawn_gen,host,kind,ids},
-  decisions_open{id,key,verb,summary,question,owner}, landed{id,what,artifact,owner},
-  gates{id,title,blocked_by,reason,owner,filed}, reports{id,path}, recorded_prs{id,url},
+  decisions_open{id,key,verb,summary,question,owner,deadline,if_unanswered},
+  landed{id,what,artifact,owner},
+  gates{id,title,blocked_by,reason,owner,filed}, reports{id,path},
+  standing_calls{id,key,what,rule,at,url,owner}, recorded_prs{id,url},
   unhealthy_endpoints{...} (only when non-empty), omitted{surface,reveal}.
+decisions_open lists captain calls with a deadline first, soonest first; each
+  key is the call's stable short name, the name the captain answers by.
+standing_calls lists calls made on a standing captain approval that await the
+  captain's after-the-fact review, oldest first, bounded by
+  FM_BEARINGS_STANDING_CALLS (default 20).
 Default gates are selected newest filed first before their bound; undated gates
   retain input order after dated gates.
 Decision presentation uses question, the full title and hold reason; summary
@@ -370,6 +379,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
   --argjson reports_n "$FM_BEARINGS_REPORTS" \
   --argjson recorded_prs_n "$FM_BEARINGS_RECORDED_PRS" \
   --argjson unhealthy_n "$FM_BEARINGS_UNHEALTHY" \
+  --argjson standing_calls_n "$FM_BEARINGS_STANDING_CALLS" \
   --argjson include_prs "$INCLUDE_PRS" \
   --argjson all_in_flight "$ALL_IN_FLIGHT" \
   --argjson all_decisions "$ALL_DECISIONS" \
@@ -392,6 +402,10 @@ MODEL=$(printf '%s' "$SNAP" | jq \
     | if $n <= 0 then ""
       elif length > $n then (if $n == 1 then "…" else (.[:($n - 1)] + "…") end)
       else . end;
+  def deadline_first:
+    sort_by(if .deadline == null then [1, ""]
+            elif (.deadline | test("T")) then [0, .deadline]
+            else [0, .deadline + "T23:59Z"] end);
   def live_captain_call: .hold_bucket == "live";
   def projected_deferred_hold:
     .hold_bucket != null and .hold_bucket != "live";
@@ -532,7 +546,9 @@ MODEL=$(printf '%s' "$SNAP" | jq \
          | select(($all_decisions == 1) or live_captain_call)
          | {id,key:.id,verb:"captain-hold",
             summary:hold_summary(.title; .hold_reason),
-            question:(.title + ": " + .hold_reason),owner:"(main)"} ]
+            question:(.title + ": " + .hold_reason),owner:"(main)",
+            deadline:(.hold_deadline // null),
+            if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ]
      + [ (.secondmate_current.records // [])[] as $m
          | ([ $m.decisions_open[]?
               | select(.source == "backlog" and .verb == "captain-hold")
@@ -540,7 +556,9 @@ MODEL=$(printf '%s' "$SNAP" | jq \
               | {id:($m.id + "/" + .id),key,verb,
                  summary:hold_summary((.summary // .id);
                                       (.reason // "captain decision pending")),
-                 question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id} ]
+                 question:(.question // ((.summary // .id) + ": " + (.reason // "captain decision pending"))),owner:$m.id,
+                 deadline:(.hold_deadline // null),
+                 if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ]
             + [ $m.queued[]?
                 | select($all_decisions == 1 and .hold_kind == "captain")
                 | select(.id as $id
@@ -551,7 +569,18 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                 | {id:($m.id + "/" + .id),key:.id,verb:"captain-hold",
                    summary:hold_summary((.title // .id);
                                         (.hold_reason // "captain decision pending")),
-                   question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id} ])[] ]) as $decisions_all
+                   question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id,
+                   deadline:(.hold_deadline // null),
+                   if_unanswered:((.hold_if_unanswered // null) | trunc(160))} ])[] ]
+     | deadline_first) as $decisions_all
+  | ([ (.standing_calls // null | if . == null then empty else . + {owner:"(main)"} end),
+       ((.secondmate_current.records // [])[]
+        | .id as $mate | .standing_calls // null | if . == null then empty else . + {owner:$mate} end) ]
+     | map(.calls = [(.calls // [])[] | select(type == "object" and (.id | type) == "string")])) as $standing_calls_homes
+  | ([ $standing_calls_homes[] as $h | $h.calls[]
+       | {id, key:("standing." + .id), what:((.what // "-") | trunc(120)), rule:((.rule // "-") | trunc(80)),
+          at:(.at // null), url:(.url // null), owner:$h.owner} ]
+     | sort_by(.at // "")) as $standing_calls_all
   | ([ .backlog.records[]
          | . as $record
          | select(.structured and projected_deferred_hold) ]
@@ -654,6 +683,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
               + ($gates_all | newest_filed_first
                  | if $all_queued == 1 then . else .[:$gates_n] end)),
       reports: (if $all_reports == 1 then $reports_all else $reports_all[:$reports_n] end),
+      standing_calls: $standing_calls_all[:$standing_calls_n],
       recorded_prs: (if $all_recorded_prs == 1 then $recorded_prs_all else $recorded_prs_all[:$recorded_prs_n] end)
     }
   | . + (if ($unhealthy_all | length) > 0 then
@@ -697,6 +727,11 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         (if $all_queued == 0 and ($gates_all | length) > $gates_n then {surface:("gates showing \($gates_n) of \($gates_all | length)"), reveal:"--all-queued"} else empty end),
         (if $all_reports == 0 and ($reports_all | length) > $reports_n then {surface:("reports showing \($reports_n) of \($reports_all | length)"), reveal:"--all-reports"} else empty end),
         (if $all_recorded_prs == 0 and ($recorded_prs_all | length) > $recorded_prs_n then {surface:("recorded_prs showing \($recorded_prs_n) of \($recorded_prs_all | length)"), reveal:"--all-recorded-prs"} else empty end),
+        (if ($standing_calls_all | length) > $standing_calls_n then {surface:("standing_calls showing \($standing_calls_n) of \($standing_calls_all | length)"), reveal:"raise FM_BEARINGS_STANDING_CALLS"} else empty end),
+        ($standing_calls_homes[] | select(.open_count > (.calls | length))
+         | {surface:("standing calls of \(.owner) showing \(.calls | length) of \(.open_count)"), reveal:(if .owner == "(main)" then "raise FM_SNAPSHOT_STANDING_CALLS" else "raise FM_SNAPSHOT_STANDING_CALLS in that home" end)}),
+        ($standing_calls_homes[] | select((.malformed // 0) > 0)
+         | {surface:("standing-calls record of \(.owner) has \(.malformed) unreadable line(s)"), reveal:"inspect data/standing-calls.jsonl in that home"}),
         (if $all_unhealthy == 0 and ($unhealthy_all | length) > $unhealthy_n then {surface:("unhealthy_endpoints showing \($unhealthy_n) of \($unhealthy_all | length)"), reveal:"--all-unhealthy"} else empty end),
         (if $include_prs == 1 and $pr_repos_total > $pr_repos_shown then {surface:("PR repositories showing \($pr_repos_shown) of \($pr_repos_total)"), reveal:"--all-pr-repos"} else empty end),
         (if $include_prs == 1 and $pr_rows_capped > 0 then {surface:("candidate_prs showing \($candidate_prs | length) of at least \($pr_rows_min_total); capped in \($pr_rows_capped) repo(s)"), reveal:"raise FM_BEARINGS_PR_LIMIT"} else empty end),

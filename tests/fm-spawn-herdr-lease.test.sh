@@ -36,7 +36,7 @@ make_lease_case() {
   mkdir -p "$d" "$fb" "$dir/user-home"
   fm_test_spawn_home "$home" "$harness"
   fm_git_init_commit "$proj"
-  git clone -q "$proj" "$wt"
+  git -C "$proj" worktree add -q --detach "$wt" HEAD
   fm_test_spawn_brief "$home" "$name" "Exercise the Herdr task-copy lease for $name."
   printf '%s' "$proj" > "$d/cwd"
   printf '%s' "$proj" > "$d/fg"
@@ -47,6 +47,10 @@ make_lease_case() {
 set -u
 D=$FM_FAKE_DIR
 printf '%s\n' "$*" >> "$D/treehouse-log"
+if [ "${1:-}" = get ] && [ "${2:-}" = --root ]; then
+  shift 3
+  set -- get "$@"
+fi
 case "$*" in
   'get --lease '*) [ ! -f "$D/lease-fails" ] || { echo 'lease failed' >&2; exit 1; }
     printf '%s\n' "$FM_FAKE_SLOT" ;;
@@ -139,7 +143,7 @@ run_lease_spawn() {  # <case-dir> <id> [extra spawn args...]
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
     -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
     PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
-    FM_FAKE_SLOT="$dir/slot" HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_FAKE_SLOT="${FM_FAKE_SLOT_OVERRIDE:-$dir/slot}" HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 \
     "$SPAWN" "$id" "$dir/project" --backend herdr --mode no-mistakes --yolo off "$@" 2>&1
 }
@@ -159,6 +163,35 @@ test_fresh_spawn_leases_and_moves_the_top_level_shell() {
   [ "$(cat "$dir/fake/cd-sends")" = 1 ] || fail "an immediately ready pane received a redundant cd"
   assert_grep "worktree=$dir/slot" "$dir/home/state/$id.meta" "meta did not record the leased copy"
   pass "a fresh herdr spawn leases the copy and moves the pane's top-level shell into it"
+}
+
+test_secondmate_lease_uses_its_home_pool() {
+  local id=lease-mate-pool dir out status pool_root
+  dir=$(make_lease_case "$id")
+  mkdir -p "$dir/parent/state"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/parent" \
+    > "$dir/home/.fm-secondmate-parent"
+  pool_root=$(HOME="$dir/user-home" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" bash -c '. "$1"; fm_treehouse_home_root "$2"' _ \
+    "$ROOT/bin/fm-wake-lib.sh" "$dir/home") || fail "the home pool did not resolve"
+  out=$(run_lease_spawn "$dir" "$id")
+  status=$?
+  expect_code 0 "$status" "the secondmate home lease should succeed"$'\n'"$out"
+  grep -Fx -- "get --root $pool_root --lease --lease-holder $id" "$dir/fake/treehouse-log" >/dev/null \
+    || fail "the durable lease did not use the secondmate home's pool"
+  pass "a secondmate home's Herdr lease uses its isolated Treehouse pool"
+}
+
+test_lease_of_another_clone_is_refused() {
+  local id=lease-wrong-clone dir out status
+  dir=$(make_lease_case "$id")
+  fm_git_init_commit "$dir/other"
+  git -C "$dir/other" worktree add -q --detach "$dir/other-slot" HEAD
+  out=$(FM_FAKE_SLOT_OVERRIDE="$dir/other-slot" run_lease_spawn "$dir" "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a lease of another clone was accepted"
+  assert_contains "$out" "is not a worktree of the spawning project" "the cross-clone refusal did not explain itself"
+  [ ! -e "$dir/home/state/$id.meta" ] || fail "the refused lease published task metadata"
+  pass "a durable lease of another clone refuses before launch"
 }
 
 test_failed_lease_refuses_without_a_record() {
@@ -294,6 +327,8 @@ test_dropped_worktree_entry
 test_never_moving_worktree_entry
 
 test_fresh_spawn_leases_and_moves_the_top_level_shell
+test_secondmate_lease_uses_its_home_pool
+test_lease_of_another_clone_is_refused
 test_failed_lease_refuses_without_a_record
 test_aborted_spawn_names_the_lease_it_keeps
 test_rolled_back_spawn_after_launch_names_the_lease_it_keeps

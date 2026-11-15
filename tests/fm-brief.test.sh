@@ -393,7 +393,7 @@ test_ship_mode_is_explicit_not_registry() {
   brief="$home/data/brief-explicit-a5/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes" "$brief" \
     || fail "registered direct-PR posture overrode the explicit --mode"
-  assert_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+  assert_grep "start /no-mistakes yourself immediately" "$brief" \
     "explicit no-mistakes brief did not render the pipeline definition of done"
 
   # An unregistered project is not a blocker either, because nothing is looked up.
@@ -494,6 +494,8 @@ test_no_mistakes_dod_wording() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes >/dev/null 2>&1
   brief="$home/data/$id/brief.md"
   assert_present "$brief" "brief was not scaffolded"
+  assert_grep 'If your no-mistakes run ends failed or blocked, append a' "$brief" \
+    "failed validation must write terminal status before the worker ends its turn"
   for spelling in 'Captain:' "Captain's words:" "Captain's ask:" "Captain's intent:" 'Captain,'; do
     assert_no_grep "$spelling" "$brief" "rendered intent contract still teaches operator-address labels"
   done
@@ -1114,19 +1116,18 @@ test_scout_completion_write_exception_is_task_scoped() {
     FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" sample --scout >/dev/null \
       || fail "scout completion scaffold failed"
     brief="$home/data/$id/brief.md"
-    command="FM_HOME='$home' bash '$ROOT/bin/fm-captain-hold.sh' complete '$id' --none"
-    assert_grep "except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done." "$brief" \
+    command="FM_HOME='$home' bash '$ROOT/bin/fm-captain-hold.sh' register-report '$id'"
+    assert_grep "except for the task's structured inventory registration through \`fm-captain-hold.sh register-report\`, exactly as specified under Definition of done." "$brief" \
       "scout outside-write rule did not name its exact completion gate"
-    assert_grep "Only when the reviewed inventory is empty, run \`$command\`." "$brief" \
-      "scout did not receive the empty-inventory command for its own task and home"
-    assert_grep 'This exception permits only that command, not direct metadata edits, another task, or any backlog write.' "$brief" \
+    assert_grep "Run \`$command\` to file every call and pass the completion gate." "$brief" \
+      "scout did not receive the inventory command for its own task and home"
+    assert_grep "This exception permits only that command for this task's report, not direct metadata edits or unrelated backlog writes." "$brief" \
       "scout completion exception granted broader write authority"
-    assert_grep 'If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.' "$brief" \
-      "scout was instructed to write a non-empty inventory itself"
+    assert_grep 'As the final step before done' "$brief" "scout inventory was not a final step"
     assert_grep 'If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.' "$brief" \
       "scout was allowed to bypass a refused completion"
   done
-  pass "fm-brief.sh: scouts may attest only their own empty inventory through the guarded command"
+  pass "fm-brief.sh: scouts register only their own structured inventory through the guarded command"
 }
 
 # A scout brief offers the Lavish review loop for every compatible board version,
@@ -1597,12 +1598,14 @@ test_branch_prefix_value_is_validated() {
 test_branch_prefix_command_is_shell_safe() {
   local home id prefix marker brief command repo branch
   home="$TMP_ROOT/branch-prefix-shell-safe-home"
-  marker="$TMP_ROOT/branch-prefix-shell-safe-marker"
+  # Keep the ref valid even when TMP_ROOT has hidden path components.
+  marker="branch-prefix-shell-safe-marker"
   id='brief-branch-safe-g3'
   prefix="\$(touch\${IFS}$marker)"
   mkdir -p "$home/data"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode local-only --branch-prefix "$prefix" >/dev/null 2>&1 \
+  (cd "$home" && FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode local-only --branch-prefix "$prefix") >/dev/null 2>&1 \
     || fail "a ref-format-valid metacharacter prefix should scaffold safely"
+  assert_absent "$home/$marker" "scaffolding executed the prefix command substitution"
   brief="$home/data/$id/brief.md"
   # shellcheck disable=SC2016 # The sed expression intentionally contains literal backticks.
   command=$(sed -n 's/^1\. First action: create your branch: `\(.*\)`$/\1/p' "$brief")
@@ -1610,7 +1613,7 @@ test_branch_prefix_command_is_shell_safe() {
   repo="$TMP_ROOT/branch-prefix-shell-safe-repo"
   git init -q "$repo" || fail "could not initialize shell-safety fixture repository"
   ( cd "$repo" && eval "$command" ) || fail "generated branch-creation command did not run"
-  assert_absent "$marker" "generated branch command executed the prefix's command substitution"
+  assert_absent "$repo/$marker" "generated branch command executed the prefix's command substitution"
   branch=$(git -C "$repo" branch --show-current)
   [ "$branch" = "$prefix$id" ] \
     || fail "generated branch command did not create the literal configured branch (got '$branch')"
@@ -1654,6 +1657,8 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     || fail "fm-brief.sh --scout exited non-zero"
   brief="$home/data/brief-pool-scout/brief.md"
   assert_grep "worktree pool" "$brief" "scout brief did not name the shared worktree pool"
+  assert_grep 'If your no-mistakes run ends failed or blocked, append a' "$brief" \
+    "scout must report failed validation before ending its turn"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
   assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" "scout brief gave the prohibition no exit"
 
@@ -1733,3 +1738,34 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+
+# Exercise the rendered contract, not the scaffold's source text.
+test_autonomous_delivery_and_guarded_scratch() {
+  local home="$TMP_ROOT/autonomous-home" mode brief
+  mkdir -p "$home/data" "$home/config"
+  for mode in no-mistakes direct-PR local-only; do
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "auto-$mode" sample --mode "$mode" >/dev/null \
+      || fail "could not render $mode brief"
+    brief="$home/data/auto-$mode/brief.md"
+    assert_grep 'never pass a bare variable or a wildcard' "$brief" "scratch deletion must name files"
+    # shellcheck disable=SC2016  # The generated brief must preserve this literal guard.
+    grep -Fq '"${FM_SCRATCH:?}"/...' "$brief" || fail "scratch expansion lost its unset-variable guard"
+    if [ "$mode" = no-mistakes ]; then
+      assert_grep 'start /no-mistakes yourself immediately' "$brief" "worker must start validation"
+      assert_grep 'Do not report done until the PR URL exists' "$brief" "done must wait for review URL"
+      if grep -q 'Firstmate will then instruct' "$brief"; then fail "old handoff survived"; fi
+    elif [ "$mode" = direct-PR ]; then
+      assert_grep 'proceed immediately without waiting for a steer' "$brief" "direct worker must publish"
+    else
+      assert_grep 'ready in branch fm/auto-local-only' "$brief" "local-only stopping point changed"
+    fi
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" auto-manual sample --mode no-mistakes --pr manual >/dev/null \
+    || fail "could not render manual PR contract"
+  assert_grep 'start /no-mistakes yourself immediately' "$home/data/auto-manual/brief.md" "manual PR must validate autonomously"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" auto-scout sample --scout >/dev/null \
+    || fail "could not render scout contract"
+  assert_grep 'never pass a bare variable or a wildcard' "$home/data/auto-scout/brief.md" "scout scratch deletion must name files"
+  pass "briefs continue through delivery and guard scratch deletes"
+}
+test_autonomous_delivery_and_guarded_scratch

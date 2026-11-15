@@ -926,11 +926,13 @@ _fm_decision_fold_emit() {  # <value> [<out-var>]
   printf -v "$2" '%s' "$__fm_emit_value"
 }
 
-# An optional <out-var> receives the folded set without forking, so a whole-file
-# fold costs no process per status line; it must not be named like a local here.
+# Optional out-vars receive the folded set and its action (unchanged, clear,
+# transition) without forking, so a whole-file fold costs no process per line.
+# Neither out-var may be named like a local here.
 # A caller that wants the out-var without the timed view passes '' as [timed].
-_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>]
-  local open=$1 line=$2 resolve=$3 held=$4 kind=$5 timed=${6:-} out=${7-}
+_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>] [<action-var>]
+  local open=$1 line=$2 resolve=$3 held=$4 kind=$5 timed=${6:-} out=${7-} action=${8:-}
+  [ -z "$action" ] || printf -v "$action" '%s' unchanged
   local verb key note unstamped epoch stated until old_key old_verb old_epoch old_note
   # Both colon tests below ask where the head ends, the same question the note
   # and key readers ask, so they read the same unstamped copy those readers do.
@@ -953,7 +955,15 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   esac
   status_line_verb "$line" verb
   case "$unstamped" in
-    *:*) case "$verb:$kind" in done:ship|done:scout|failed:ship|failed:scout) _fm_decision_fold_emit '' "$out"; return 0 ;; esac ;;
+    *:*)
+      case "$verb:$kind" in
+        done:ship|done:scout|failed:ship|failed:scout)
+          [ -z "$action" ] || printf -v "$action" '%s' clear
+          _fm_decision_fold_emit '' "$out"
+          return 0
+          ;;
+      esac
+      ;;
   esac
   case "$verb" in
     needs-decision|blocked|"$resolve"|"$held") ;;
@@ -963,6 +973,7 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   status_line_note "$line" note
   _fm_decision_key_transition_allowed "$key" "$note" \
     || { _fm_decision_fold_emit "$open" "$out"; return 0; }
+  [ -z "$action" ] || printf -v "$action" '%s' transition
   case "$verb" in
     needs-decision|blocked)
       if [ "$timed" = timed ]; then
@@ -1004,6 +1015,73 @@ EOF
   _fm_decision_fold_emit "$open" "$out"
 }
 
+# Fold a stream using one small record per key. The line fold still owns every
+# transition, including terminal resets and timed-row preservation. Keeping the
+# unrelated notes outside its input avoids quadratic copying of the full open
+# set as a persistent secondmate's log and decision inventory grow.
+_fm_decision_fold_stream() {  # <file> <seed> <resolve> <held> <kind> <timed> <out-var>
+  local stream_file=$1 stream_seed=$2 stream_resolve=$3 stream_held=$4 stream_kind=$5 stream_timed=$6 stream_out=$7
+  local stream_line stream_key stream_verb stream_i stream_match stream_slot stream_folded stream_action stream_name stream_result=''
+  local -a stream_keys=() stream_positions=() stream_rows=()
+  while IFS= read -r stream_line; do
+    [ -n "$stream_line" ] || continue
+    stream_i=${#stream_keys[@]}
+    stream_keys[stream_i]=${stream_line%%$'\t'*}
+    stream_name=${stream_keys[stream_i]//_/_u}; stream_name=${stream_name//./_d}
+    stream_name=__fm_stream_key_${stream_name//-/_h}
+    # First record wins, as the former first-match scan did.
+    if [ -z "${!stream_name-}" ]; then
+      local "$stream_name"
+      printf -v "$stream_name" '%s' "$stream_i"
+    fi
+    stream_positions[stream_i]=$stream_i
+    stream_rows[stream_i]=$stream_line
+  done <<EOF
+$stream_seed
+EOF
+  while IFS= read -r stream_line || [ -n "$stream_line" ]; do
+    status_line_verb "$stream_line" stream_verb
+    case "$stream_verb" in
+      needs-decision|blocked|done|failed|"$stream_resolve"|"$stream_held") ;;
+      *) continue ;;
+    esac
+    stream_key=''
+    _fm_decision_key "$stream_line" default stream_key || stream_key=''
+    # Key slugs are [A-Za-z0-9._-]; escaping '_' first makes this name
+    # injective, so a dynamic local gives a constant-time key->index lookup
+    # (bash 3.2 has no associative arrays) where a scan grew with every key.
+    stream_name=${stream_key//_/_u}; stream_name=${stream_name//./_d}
+    stream_name=__fm_stream_key_${stream_name//-/_h}
+    stream_i=${!stream_name-}
+    [ -n "$stream_i" ] || stream_i=${#stream_keys[@]}
+    stream_slot=${stream_positions[stream_i]:-${#stream_rows[@]}}
+    _fm_decision_fold_line "${stream_rows[stream_slot]:-}" "$stream_line" "$stream_resolve" "$stream_held" "$stream_kind" "$stream_timed" stream_folded stream_action
+    case "$stream_action" in
+      clear)
+        for stream_match in "${stream_keys[@]}"; do
+          stream_name=${stream_match//_/_u}; stream_name=${stream_name//./_d}
+          printf -v "__fm_stream_key_${stream_name//-/_h}" '%s' ''
+        done
+        stream_keys=(); stream_positions=(); stream_rows=()
+        ;;
+      transition)
+        stream_rows[stream_slot]=''
+        stream_slot=${#stream_rows[@]}
+        local "$stream_name"
+        printf -v "$stream_name" '%s' "$stream_i"
+        stream_keys[stream_i]=$stream_key
+        stream_positions[stream_i]=$stream_slot
+        stream_rows[stream_slot]=$stream_folded
+        ;;
+    esac
+  done < "$stream_file"
+  for stream_line in "${stream_rows[@]}"; do
+    [ -n "$stream_line" ] || continue
+    stream_result=$stream_result$stream_line$'\n'
+  done
+  printf -v "$stream_out" '%s' "${stream_result%$'\n'}"
+}
+
 # Fold the WHOLE status stream into the set of decisions still open. Prints one
 # TAB-separated "<key>\t<verb>\t<summary>" line per still-open decision, in
 # most-recently-opened-last order; prints nothing when none are open. Reads the
@@ -1019,20 +1097,12 @@ EOF
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
 status_open_decisions() {  # <status-file> [<kind>]
-  local f=$1 kind=${2:-} line resolve held open='' folded verb
+  local f=$1 kind=${2:-} resolve held open=''
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-  while IFS= read -r line || [ -n "$line" ]; do
-    status_line_verb "$line" verb
-    case "$verb" in
-      needs-decision|blocked|done|failed|"$resolve"|"$held")
-        _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" '' folded
-        open=$folded
-        ;;
-    esac
-  done < "$f"
+  _fm_decision_fold_stream "$f" '' "$resolve" "$held" "$kind" '' open
   printf '%s' "$open"
 }
 
@@ -1447,7 +1517,7 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
 
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
-  local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
+  local version='' size actual_size cur_ident resolve held chunk_file chunk_size cursor_dirty=0
   local target_cursor kind fold_version timed=${3:-}
   case "$timed" in ''|timed) ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
@@ -1545,9 +1615,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       && printf '%s\t%s\n' "$f" "$chunk_size" >> "$FM_OPEN_DECISIONS_READ_PROBE"
     resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
     held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-    while IFS= read -r line || [ -n "$line" ]; do
-      open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed")
-    done < "$chunk_file"
+    _fm_decision_fold_stream "$chunk_file" "$open" "$resolve" "$held" "$kind" "$timed" open
     rm -f "$chunk_file"
     offset=$size
     cursor_dirty=1
@@ -2206,7 +2274,8 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
 status_line_is_unread_surface() {  # <status-line>
   local line=$1 verb key note resolve held prefix
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  # Out-var reads: the drain calls this once per unread line, so no forks.
+  status_line_verb "$line" verb
   [ "$verb" = note ] && return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
@@ -2214,8 +2283,8 @@ status_line_is_unread_surface() {  # <status-line>
     "$resolve"|"$held") ;;
     *) return 1 ;;
   esac
-  key=$(_fm_decision_key "$line") || return 1
-  note=$(status_line_note "$line")
+  _fm_decision_key "$line" default key || return 1
+  status_line_note "$line" note
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)

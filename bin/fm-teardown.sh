@@ -123,6 +123,9 @@
 # name a live quarantined space and is retained for that sweep.
 # data/<id>/ is deliberately left in place: a successor spawn reads brief.md
 # from it.
+# An ordinary task's scratch directory is removed through bin/fm-scratch.sh,
+# which owns what it may delete; a directory that helper leaves in place is
+# reported with a warning and does not stop the rest of cleanup.
 # Worktree-slot ownership (teardown-slot-collision): a treehouse pool slot is
 # reused across tasks, so a stale, duplicated, or drifted worktree= record can
 # name a slot a DIFFERENT live task now holds. Cleanup kills every process under
@@ -325,6 +328,10 @@
 #     root still exists, so the account's healthy LaunchAgent worker and every
 #     live remote secondmate worker are out of scope. Best effort: a sweep
 #     failure never blocks this teardown.
+#   Fix 4 - remove the worktree's Claude Code session temp. Right after Fix 2,
+#     remove_claude_session_tmp deletes the exact-slug session scratch Claude
+#     Code left under its per-uid temp root for this worktree path; its comment
+#     owns the layout and safety rule. Best effort and never blocking.
 # After Fix 1 and Fix 2, when config/pipeline-spend opts this home in, a ship
 # task whose local copy this teardown owns has its no-mistakes pipeline spend
 # recorded by bin/fm-pipeline-spend.sh, which owns the attribution and the
@@ -2622,6 +2629,57 @@ EOF
   return 1
 }
 
+# Claude Code keeps per-session scratch (tool output, scratchpads, background
+# task logs) under <tmp>/claude-<uid>/<cwd slug>/<session-id>/ and never removes
+# it. <tmp> is CLAUDE_CODE_TMPDIR, else the process temp dir (TMPDIR, else
+# /tmp), and the slug is the session's working directory with every
+# non-alphanumeric character mapped to "-"; a slug longer than 200 characters
+# gets a hashed suffix this cannot reproduce, so such a worktree is skipped, as
+# is a non-ASCII path.
+# On a size-capped tmpfs /tmp, finished tasks' scratch accumulates until a
+# per-user quota breaks every agent on the machine. This runs only after the
+# process reap proved nothing still runs under the worktree and before the slot
+# returns to the pool, so neither a live session nor a later task can own the
+# exact-slug directory it removes. Sessions in any other directory, including
+# the supervising home's, have a different slug and are never touched.
+# Best effort: a symlink, a foreign owner, or a non-directory at any step is
+# left in place with a warning and never followed.
+remove_claude_session_tmp() {  # <worktree>
+  local wt=$1 uid physical path slug base root dir seen=
+  case "$wt" in /?*) ;; *) return 0 ;; esac
+  uid=$(id -u 2>/dev/null) || return 0
+  physical=$(cd "$wt" 2>/dev/null && pwd -P) || physical=
+  for path in "$wt" "$physical"; do
+    [ -n "$path" ] || continue
+    # Claude Code maps each UTF-16 unit, not each byte, so only an ASCII path
+    # has a slug this byte-wise mapping reproduces exactly.
+    [ "$(printf '%s' "$path" | LC_ALL=C tr -d '\200-\377')" = "$path" ] || continue
+    slug=$(printf '%s' "$path" | LC_ALL=C tr -c 'a-zA-Z0-9' '-')
+    [ "${#slug}" -le 200 ] || continue
+    for base in "${CLAUDE_CODE_TMPDIR:-}" "${TMPDIR:-}" /tmp; do
+      base=${base%/}
+      [ -n "$base" ] || continue
+      root="$base/claude-$uid"
+      dir="$root/$slug"
+      case " $seen " in *" $dir "*) continue ;; esac
+      seen="$seen $dir"
+      { [ -e "$root" ] || [ -L "$root" ]; } || continue
+      if [ -L "$root" ] || [ ! -d "$root" ] || [ ! -O "$root" ]; then
+        echo "warning: Claude temp root $root is not a directory owned by this user; leaving it in place" >&2
+        continue
+      fi
+      { [ -e "$dir" ] || [ -L "$dir" ]; } || continue
+      if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
+        echo "warning: Claude session temp $dir for $ID is not a directory owned by this user; leaving it in place" >&2
+        continue
+      fi
+      rm -rf -- "$dir" \
+        || echo "warning: could not remove Claude session temp $dir for $ID; cleanup continues" >&2
+    done
+  done
+  return 0
+}
+
 require_orca_worktree_path_match() {
   local worktree_id=$1 inspected=$2 resolved inspected_abs resolved_abs
   resolved=$(fm_backend_worktree_path orca "$worktree_id") || {
@@ -3958,6 +4016,7 @@ fi
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
+  remove_claude_session_tmp "$WT"
 elif [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
 fi
@@ -4181,6 +4240,11 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# Remove the task scratch directory that spawn exported as FM_SCRATCH.
+if [ "$KIND" != secondmate ]; then
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-scratch.sh" remove "$ID" ||
+    echo "warning: $ID's scratch directory was left in place (see above)" >&2
+fi
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {

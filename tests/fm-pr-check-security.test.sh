@@ -905,6 +905,33 @@ test_merge_rerecord_refreshes_before_refusing() {
   pass "the merge-time re-record refreshes before refusing: origin's unfetched head is accepted, an unpushed one refused"
 }
 
+test_scan_publishes_later_green_ready_before_merge() {
+  local dir state url replies n
+  dir=$(make_case later-green-ready)
+  state="$dir/home/state"; url=https://github.com/o/r/pull/7
+  replies="$state/parent-replies.status"
+  printf 'mate-x\n' > "$dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=remote\n' > "$dir/home/.fm-secondmate-parent"
+  : > "$dir/home/config/ready-after-green"
+  write_task_meta "$dir" task-a
+  run_check_entry "$dir" task-a "$url" >/dev/null || fail "could not register pending PR"
+  [ ! -s "$replies" ] || fail "pending PR published ready"
+  printf 'done [at=2] [key=ready]: PR %s checks green\n' "$url" > "$state/task-a.status"
+  : > "$dir/gh.log"
+  FM_TEST_GH_MERGE_STATE=merged run_check_entry "$dir" scan >/dev/null || fail "closed ready scan failed"
+  [ ! -s "$replies" ] || fail "merged review published ready"
+  FM_TEST_GH_AXI_RC=1 run_check_entry "$dir" scan >/dev/null || fail "unreadable ready scan failed"
+  [ ! -s "$replies" ] || fail "unreadable review published ready"
+  for n in 1 2; do
+    FM_TEST_GH_MERGE_STATE=open run_check_entry "$dir" scan >/dev/null || fail "could not reconcile green readiness"
+  done
+  [ "$(grep -c 'child task-a PR ready:' "$replies")" = 1 ] || fail "green readiness was lost or duplicated"
+  [ ! -s "$dir/gh.log" ] || fail "green readiness re-registered or read the forge"
+  [ "$(wc -l < "$dir/gh-axi.log" | tr -d ' ')" = 3 ] || fail "already delivered readiness repeated its fresh-open forge read"
+  [ ! -e "$state/branch-outcomes.jsonl" ] || fail "ready reconciliation performed a merge"
+  pass "an armed poll publishes later green readiness once and preserves the fresh-open guard"
+}
+
 # A PR a task reported on a canonical ready line is recorded by the scan, so its
 # merge monitoring never waits on the supervisor running this command by hand.
 # A URL without the "PR " prefix is prose, a scout never delivers a PR, and a
@@ -5699,6 +5726,7 @@ test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
 test_merge_rerecord_refreshes_before_refusing
+test_scan_publishes_later_green_ready_before_merge
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration
@@ -5748,3 +5776,49 @@ test_custom_snapshot_cleanup_on_signal
 test_returned_custom_check_descendants_are_drained
 test_timed_out_custom_check_surfaces_with_partial_output
 test_teardown_removes_poll_artifacts
+
+# Each supported forge has a different spelling for an open review.
+test_ready_relay_requires_fresh_open_state_on_each_forge() {
+  local dir="$TMP_ROOT/relay-open" provider url open closed merged value rc
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+printf 'state: %s\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/glab" <<'SH'
+#!/usr/bin/env bash
+printf '{"state":"%s"}\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/gerrit-axi" <<'SH'
+#!/usr/bin/env bash
+printf '{"ok":true,"changes":[{"change":923,"status":"%s"}]}\n' "$FM_TEST_RELAY_STATE"
+SH
+  cat > "$dir/bin/tea" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = login ]; then
+  printf '[{"name":"test","url":"https://forge.example.test"}]\n'
+else
+  printf '{"state":"%s","merged":%s,"head":{"sha":"abc"}}\n' "$FM_TEST_RELAY_STATE" "${FM_TEST_RELAY_MERGED:-false}"
+fi
+SH
+  chmod +x "$dir/bin/gh-axi" "$dir/bin/glab" "$dir/bin/gerrit-axi" "$dir/bin/tea"
+  while IFS='|' read -r provider url open closed merged; do
+    PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE="$open" fm_pr_ready_is_open "$url" || fail "$provider open review was refused"
+    for value in "$closed" "$merged" unexpected; do
+      rc=0
+      PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE="$value" fm_pr_ready_is_open "$url" || rc=$?
+      [ "$rc" -ne 0 ] || fail "$provider $value review was relayed ready"
+    done
+  done <<'CASES'
+github|https://github.com/o/r/pull/923|OPEN|CLOSED|MERGED
+gitlab|https://gitlab.example.test/o/r/-/merge_requests/923|opened|closed|merged
+forgejo|https://forge.example.test/o/r/pulls/923|open|closed|closed
+gerrit|https://gerrit.example.test/c/o/r/+/923|NEW|ABANDONED|MERGED
+CASES
+  if PATH="$dir/bin:$PATH" FM_TEST_RELAY_STATE=open FM_TEST_RELAY_MERGED=true \
+    fm_pr_ready_is_open https://forge.example.test/o/r/pulls/923; then
+    fail "Forgejo merged flag must override an open state"
+  fi
+  pass "ready relay checks fresh open state for GitHub, GitLab, Forgejo and Gerrit"
+}
+test_ready_relay_requires_fresh_open_state_on_each_forge

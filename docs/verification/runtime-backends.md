@@ -1583,6 +1583,18 @@ A session whose server is stopped still reports its socket, the socket's directo
 The `status` read created nothing under the fresh config directory.
 `tests/fm-backend-herdr.test.sh` pins the marker behavior against fakes.
 
+### Failed-send evidence
+
+Verified 2026-11-11 with Bash 5.3.20 and jq 1.8.2, using the portable fake-CLI regression (no live Herdr or harness calls).
+Refresh with `bash bin/fm-test-run.sh tests/fm-backend-herdr.test.sh`.
+The evidence case covers literal-send failure, failed Enter, refusal followed by composer cleanup, unavailable capture, unavailable storage, retention, and successful delivery.
+Other backends do not enter the Herdr capture path; the generic dispatcher remains covered by `tests/fm-backend.test.sh`.
+The regression reports:
+
+```text
+ok - Herdr public submit retains private pre-cleanup evidence and preserves failure/success outcomes
+```
+
 ### Submit confirmation
 
 Measured 2026-08-19 against Herdr 0.8.0 and Claude Code 2.1.236 in an isolated `fm-lab-` session.

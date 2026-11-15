@@ -76,6 +76,10 @@ Repeat and edge cases:
 - If an incomplete hold leaves a stamp above an earlier answer, the [completion durability boundary](#recording-a-reviewed-inventory-complete) applies.
   When the task already records its previous origin, replaying the earlier `answer --release` can remove that stamp, and normal work completion can retain the answer, but neither transition changes the stored origin: neither can certify the failed move's new origin.
   Re-running `hold` completes the move, and re-running the same `answer --release` also normalizes a release interrupted before its stamp was removed.
+- `--if-unanswered` and `--deadline` record the call's default and deadline on `Captain hold if unanswered:` and `Captain hold deadline:` lines in the hold header before the backend hold runs.
+  They are presentation data only: nothing acts on them, and a deadline passing changes no state.
+  A retry of an active hold keeps both unless given again, `--deadline none` removes the deadline, and a failed backend hold restores the previous body.
+  A new lifecycle starts without them, and lines left from an answered lifecycle sit below its resolution, outside the header that is read.
 - The reason may contain parentheses, semicolons, quotes, and line breaks.
   [`bin/fm-hold-reason-lib.sh`](../bin/fm-hold-reason-lib.sh) owns the storage encoding and compatibility rules; [`bin/fm-tasks-axi.sh --help`](../bin/fm-tasks-axi.sh) owns the public read commands and output contract.
 
@@ -404,6 +408,9 @@ No captain hold can fall through them and none can match two, which is what keep
 Existing undated holds without a hold-set stamp fall back to the task's `since` date.
 That aging is a projection safety net only.
 The durable deferral remains re-holding with `--until`.
+
+The snapshot also reads each hold's header into `hold_if_unanswered` and `hold_deadline`.
+They never change the bucket; they only order the decisions, deadline first, soonest first, with a date-only deadline counting as the end of that UTC day.
 
 The fleet snapshot's secondmate-home summary classifies an actionable captain hold as `captain_decision`.
 It preserves every captain hold in the bounded queued inventory of the owning home.

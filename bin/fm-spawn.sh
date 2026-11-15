@@ -472,6 +472,24 @@
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
+# Per-project worker environment (config/spawn-env):
+#   Optional. Each line is `<project> <NAME>=<value>`, where <project> is the
+#   project directory's basename (the registry name) and NAME is a POSIX
+#   environment name; blank lines and lines beginning with # are ignored.
+#   Every ship and scout launch, fresh or relaunched, of a matching project
+#   exports each NAME with its value, in file order, where the literal token
+#   {worktree} expands to the task's isolated worktree path. Nothing else
+#   expands: the value is shell-quoted into the launch command, so it survives
+#   the launch-env-allowlist `env -i` wrapper. Secondmate launches are
+#   unaffected. A malformed line, an unknown {token}, or a name Firstmate sets
+#   itself (FM_*, GIT_CONFIG_*, GOTMPDIR, TRACEPARENT, LAVISH_AXI_HOST,
+#   COMPACT_ADVISER_DISABLE, DISABLE_AUTOUPDATER) refuses before any endpoint,
+#   worktree, or record exists. The file is not inherited into secondmate homes.
+# Task scratch (bin/fm-scratch.sh):
+#   Every ship and scout launch, fresh or relaunched, runs `fm-scratch.sh
+#   create <id>` and exports the printed private directory as FM_SCRATCH;
+#   that script's header owns the directory contract, and bin/fm-teardown.sh
+#   removes it. A refusal from the helper refuses the spawn.
 # Codex permission mode: docs/configuration.md owns config/codex-permission-mode.
 #
 # Claude permission mode (config/claude-permission-mode):
@@ -484,6 +502,16 @@
 #   worktree, or record exists and names the accepted values. The file is read
 #   on every spawn and relaunch, so a change reaches the next launch without a
 #   restart, and it is inherited into secondmate homes (bin/fm-config-inherit-lib.sh).
+# Secondmate Remote Control (config/secondmate-remote-control):
+#   Opt-in by presence; the file's content is ignored. When present, every
+#   local claude secondmate launch from this home - fresh spawn and every
+#   relaunch path, since all of them build the command here - adds
+#   `--remote-control <secondmate-id>`, so the mate's session appears in
+#   Claude Code Remote Control under its own id. Ship and scout launches, raw
+#   launch commands, remote secondmate routes, and every non-claude harness are
+#   unchanged, and an absent file leaves every launch byte-identical. The file
+#   governs only how this home launches its secondmates, so it is not inherited
+#   into secondmate homes.
 # Codex approval mode (config/codex-approval-mode):
 #   One whitespace-trimmed token: absent or `bypass` selects
 #   --dangerously-bypass-approvals-and-sandbox; `approve-for-me` selects
@@ -533,6 +561,9 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
+#     __CLAUDEREMOTECONTROL__ `--remote-control '<id>' ` on a claude
+#                  secondmate launch when config/secondmate-remote-control is
+#                  present (supplies its own trailing space, empty otherwise)
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
@@ -835,6 +866,50 @@ if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
     exit 1
   fi
 fi
+# config/spawn-env (header above): validated whole before any mutation; the
+# lines matching this task's project are rendered into the launch command once
+# the worktree path is known.
+if ! SPAWN_ENV_PRESENT=$(fm_config_source_present "$CONFIG/spawn-env"); then
+  exit 1
+fi
+SPAWN_ENV_PROJECTS=()
+SPAWN_ENV_NAMES=()
+SPAWN_ENV_VALUES=()
+if [ "$SPAWN_ENV_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/spawn-env" ] || [ ! -r "$CONFIG/spawn-env" ]; then
+    echo "error: config/spawn-env must be a readable regular file" >&2
+    exit 1
+  fi
+  spawn_env_lineno=0
+  while IFS= read -r spawn_env_line || [ -n "$spawn_env_line" ]; do
+    spawn_env_lineno=$((spawn_env_lineno + 1))
+    case "$spawn_env_line" in '' | '#'*) continue ;; esac
+    spawn_env_project=${spawn_env_line%% *}
+    spawn_env_assign=${spawn_env_line#* }
+    spawn_env_name=${spawn_env_assign%%=*}
+    spawn_env_value=${spawn_env_assign#*=}
+    if [ "$spawn_env_project" = "$spawn_env_line" ] || [ -z "$spawn_env_project" ] ||
+      [ "$spawn_env_name" = "$spawn_env_assign" ] ||
+      ! [[ "$spawn_env_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "error: config/spawn-env line $spawn_env_lineno must read '<project> <NAME>=<value>'" >&2
+      exit 1
+    fi
+    case "$spawn_env_name" in
+    FM_* | GIT_CONFIG_* | GOTMPDIR | TRACEPARENT | LAVISH_AXI_HOST | COMPACT_ADVISER_DISABLE | DISABLE_AUTOUPDATER)
+      echo "error: config/spawn-env line $spawn_env_lineno sets $spawn_env_name, which Firstmate sets itself" >&2
+      exit 1
+      ;;
+    esac
+    spawn_env_rest=${spawn_env_value//\{worktree\}/}
+    if [[ "$spawn_env_rest" =~ \{[A-Za-z_]+\} ]]; then
+      echo "error: config/spawn-env line $spawn_env_lineno uses ${BASH_REMATCH[0]}; the only token is {worktree}" >&2
+      exit 1
+    fi
+    SPAWN_ENV_PROJECTS+=("$spawn_env_project")
+    SPAWN_ENV_NAMES+=("$spawn_env_name")
+    SPAWN_ENV_VALUES+=("$spawn_env_value")
+  done <"$CONFIG/spawn-env"
+fi
 # config/claude-permission-mode (header above): resolved once per spawn or
 # relaunch, before any mutation, so a malformed file refuses instead of
 # launching a worker on a permission posture the captain did not choose.
@@ -931,6 +1006,11 @@ if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   esac
 fi
 if ! KEEP_AI_TRAILERS=$(fm_config_source_present "$CONFIG/keep-ai-trailers"); then
+  exit 1
+fi
+# config/secondmate-remote-control (header above): presence alone opts this
+# home's claude secondmate launches into Remote Control.
+if ! SECONDMATE_REMOTE_CONTROL=$(fm_config_source_present "$CONFIG/secondmate-remote-control"); then
   exit 1
 fi
 # Set by the forge agreement below for a forge=external ship.
@@ -2924,7 +3004,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
+    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDEREMOTECONTROL__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -5562,7 +5642,14 @@ spawn_send_key() { # <target> <key>
 # outlives its pane, so an aborted spawn returns it (spawn_abort_cleanup) and
 # bin/fm-teardown.sh returns it for a finished task.
 spawn_lease_herdr_slot() {
-  WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
+  local pool_root
+  pool_root=$(fm_treehouse_home_root "$FM_HOME") || {
+    echo "error: could not resolve this home's Treehouse root for $PROJ_ABS" >&2
+    exit 1
+  }
+  local -a pool_args=()
+  [ -z "$pool_root" ] || pool_args=(--root "$pool_root")
+  WT=$(cd "$PROJ_ABS" && treehouse get "${pool_args[@]+"${pool_args[@]}"}" --lease --lease-holder "$ID") || {
     echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS; $(spawn_endpoint_hint)" >&2
     exit 1
   }
@@ -6108,7 +6195,17 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_herdr_slot
   else
-    spawn_send_text_line "$WT_TARGET" 'treehouse get'
+    # A secondmate home allocates from its own Treehouse root, never the pool the
+    # main home's clone of the same origin fills (fm_treehouse_home_root).
+    SPAWN_TREEHOUSE_ROOT=$(fm_treehouse_home_root "$FM_HOME") || {
+      echo "error: could not resolve this home's Treehouse root for $PROJ_ABS" >&2
+      exit 1
+    }
+    if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
+      spawn_send_text_line "$WT_TARGET" "treehouse get --root '${SPAWN_TREEHOUSE_ROOT//\'/\'\\\'\'}'"
+    else
+      spawn_send_text_line "$WT_TARGET" 'treehouse get'
+    fi
 
     # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
     # Target the stable window id, not the name: if the name is ever lost (e.g. an
@@ -6171,6 +6268,19 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
       validate_spawn_worktree "treehouse get" "$WT ($(spawn_endpoint_hint))"
     else
       validate_spawn_worktree "treehouse get" "$T"
+    fi
+  fi
+  if [ "$BACKEND" != t3code ]; then
+    # Treehouse keys a pool by origin, so a pool another clone of that origin
+    # filled hands out that clone's worktrees; refuse rather than run the worker
+    # in a copy whose commits land in a different clone than the task's project.
+    wt_common=$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+      wt_common=$(cd "$wt_common" 2>/dev/null && pwd -P) || wt_common=
+    proj_common=$(git -C "$PROJ_ABS" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+      proj_common=$(cd "$proj_common" 2>/dev/null && pwd -P) || proj_common=
+    if [ -z "$wt_common" ] || [ "$wt_common" != "$proj_common" ]; then
+      echo "error: treehouse get yielded '$WT', which is not a worktree of the spawning project '$PROJ_ABS' (its repository is '${wt_common:-unresolved}', not '${proj_common:-unresolved}'); another clone of the same origin owns that pool; inspect window $T" >&2
+      exit 1
     fi
   fi
 
@@ -6277,6 +6387,15 @@ else
   fi
 fi
 mkdir -p "$TASK_TMP/gotmp"
+# Task scratch (header above): ship and scout workers get a private scratch
+# directory on persistent disk, exported as FM_SCRATCH below.
+TASK_SCRATCH=
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  TASK_SCRATCH=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-scratch.sh" create "$ID") || {
+    echo "error: $ID cannot launch: its task scratch directory could not be created (see the refusal above)" >&2
+    exit 1
+  }
+fi
 
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
@@ -6585,8 +6704,13 @@ BUSY_GEN=
       fi
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
+      # The captain's user-level auto-handoff plugin writes an untracked
+      # docs/handoffs/*.md into an idle session's repository, which then makes
+      # cleanup refuse the worktree, so a task worker starts with it disabled.
+      # Only this disposable worktree's file carries the override; the
+      # captain's own settings and a secondmate's home stay untouched.
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      printf '{"enabledPlugins":{"auto-handoff@auto-handoff":false},%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;
@@ -7559,6 +7683,11 @@ LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
+CLAUDE_REMOTE_CONTROL_FLAG=
+if [ "$KIND" = secondmate ] && [ "$SECONDMATE_REMOTE_CONTROL" = 1 ]; then
+  CLAUDE_REMOTE_CONTROL_FLAG="--remote-control $(shell_quote "$ID") "
+fi
+LAUNCH=${LAUNCH//__CLAUDEREMOTECONTROL__/$CLAUDE_REMOTE_CONTROL_FLAG}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
@@ -7840,6 +7969,20 @@ fi
 # kill switch below it is an export statement, so it survives a compound raw
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
+# Task scratch and config/spawn-env (header above) ride the same export
+# channel. Prepending in reverse file order leaves the exports in file order.
+if [ -n "$TASK_SCRATCH" ]; then
+  LAUNCH="export FM_SCRATCH=$(shell_quote "$TASK_SCRATCH"); $LAUNCH"
+fi
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  spawn_env_i=${#SPAWN_ENV_NAMES[@]}
+  while [ "$spawn_env_i" -gt 0 ]; do
+    spawn_env_i=$((spawn_env_i - 1))
+    [ "${SPAWN_ENV_PROJECTS[$spawn_env_i]}" = "$(basename "$PROJ_ABS")" ] || continue
+    spawn_env_value=${SPAWN_ENV_VALUES[$spawn_env_i]//\{worktree\}/"$WT"}
+    LAUNCH="export ${SPAWN_ENV_NAMES[$spawn_env_i]}=$(shell_quote "$spawn_env_value"); $LAUNCH"
+  done
+fi
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's

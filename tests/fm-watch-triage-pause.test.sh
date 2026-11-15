@@ -425,6 +425,39 @@ parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absor
   return 0
 }
 
+# A recorded review park is already owned by the PR tick; neither status
+# wording nor a new idle-pane hash should create another supervisor wake.
+test_review_park_owns_idle_wakes() {
+  local dir state fakebin out capture window key text
+  dir=$(make_case review-park-idle); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; window=test:fm-review
+  printf 'window=%s\nkind=ship\nharness=grok\nbackend=tmux\n' "$window" > "$state/review.meta"
+  printf 'done: ready, awaiting merge word\n' > "$state/review.status"
+  seen_sig "$state/review.status" > "$state/.seen-review_status"
+  printf 'pending=1\n' > "$state/review.review-park"
+  key=$(watch_window_key "$window")
+  for text in 'finished 1' 'finished 2'; do
+    printf '%s' "$text" > "$capture"
+    hash_text "$text" > "$state/.hash-$key"
+    printf '1\n' > "$state/.count-$key"
+    parked_watch_round "$state" "$fakebin" "$out" "$capture" "$window" absorb \
+      || fail "recorded review park raised an idle wake"
+  done
+  # Without a park record, the registered PR checker still owns a delivered
+  # done status. Changing pane contents must not announce ready again.
+  rm -f "$state/review.review-park"
+  printf 'pr=https://github.com/example/sample/pull/1\n' >> "$state/review.meta"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$state/review.check.sh"
+  chmod +x "$state/review.check.sh"
+  printf 'ready again' > "$capture"
+  hash_text 'ready again' > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  parked_watch_round "$state" "$fakebin" "$out" "$capture" "$window" absorb \
+    || fail "registered ready PR raised an idle wake"
+  assert_no_grep 'stale:' "$out" "review park generated repeated idle wakes"
+  pass "recorded review park leaves pane idle supervision to its owner"
+}
+
 # --- a live worker parked on a declared wait: pane churn must not re-alarm ----
 # The 2026-08/09 alarm loop, in both observed forms - a worker parked on the
 # CAPTAIN (captain-held, five consecutive alarms) and one parked on the PIPELINE
@@ -2033,6 +2066,43 @@ test_superseded_wait_check_skips_away_mode() {
   pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
 }
 
+test_paused_validation_no_progress_bound() {
+  local d state marker probe old line key
+  line='state: working · source: run-step · validating (running) · run: R'
+  d=$(make_superseded_pause_case validation-stalled 'paused: waiting for validation run R' unarmed)
+  state="$d/state"
+  key=$(watch_window_key test:fm-superseded)
+  marker="$state/.validation-progress-$key"
+  probe="$state/.validation-probe-$key"
+  superseded_pause_round "$d" "$line" absorb || fail "initial validation observation failed"
+  [ -s "$marker" ] || fail "validation progress was not tracked"
+  old=$(cat "$marker")
+  printf '%s %s\n' "$(( $(date +%s) - 1801 ))" "${old#* }" > "$marker"
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  superseded_pause_round "$d" "$line" exit || fail "unchanged validation past 30 minutes did not surface"
+  grep -F 'paused on validation with no run progress' "$d/watch.out" >/dev/null || fail "missing validation inspection reason"
+  ack_stopped_cycle "$state" || fail "could not acknowledge validation wake"
+  superseded_pause_round "$d" "$line" absorb || fail "validation inspection repeated inside probe cadence"
+  [ ! -s "$state/.wake-queue" ] || fail "duplicate validation inspection"
+
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  superseded_pause_round "$d" "$line · run-activity: recent" absorb || fail "recent native progress did not release stale validation"
+  [ "$(cut -d' ' -f1 "$marker")" -ge "$(( $(date +%s) - 10 ))" ] || fail "native progress did not reset the timer"
+  [ ! -e "$state/.validation-stalled-$key" ] || fail "native progress retained the previous stall episode throttle"
+  d=$(make_superseded_pause_case validation-failed-silently 'paused: waiting for validation run F' unarmed)
+  state="$d/state"
+  marker="$state/.validation-progress-$key"
+  probe="$state/.validation-probe-$key"
+  line='state: failed · source: run-step · run failed · run: F'
+  superseded_pause_round "$d" "$line" absorb || fail "failed validation observation failed"
+  old=$(cat "$marker")
+  printf '%s %s\n' "$(( $(date +%s) - 1801 ))" "${old#* }" > "$marker"
+  set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+  superseded_pause_round "$d" "$line" exit || fail "silently failed validation stayed paused beyond 30 minutes"
+  grep -F 'paused on validation with no run progress' "$d/watch.out" >/dev/null || fail "silent failure lacked inspection reason"
+  pass "paused validation inspects active or silently failed runs after 30 minutes without progress and resets on native activity"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -2041,10 +2111,12 @@ fi
 fm_test_run \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
+  test_review_park_owns_idle_wakes \
   test_nonterminal_stale_paused_absorbed_then_resurfaced \
   test_declared_wait_surfaces_superseding_state \
   test_superseded_wait_check_is_opt_in \
   test_superseded_wait_check_skips_away_mode \
+  test_paused_validation_no_progress_bound \
   test_exited_declared_pause_is_bounded_but_live_gate_surfaces \
   test_own_work_wait_keeps_first_alert_then_long_cadence \
   test_absorbed_replacement_wait_does_not_inherit_the_old_throttle \

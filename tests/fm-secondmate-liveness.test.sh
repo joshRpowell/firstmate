@@ -1020,3 +1020,24 @@ test_remote_full_probe_rex_readiness_verdicts
 test_remote_full_probe_legacy_record_defaults_herdr
 
 echo "# all fm-secondmate-liveness tests passed"
+
+# A stalled read is inconclusive even if its late response would say dead.
+bounded_probe="$TMP_ROOT/bounded-probe"
+mkdir -p "$bounded_probe/bin" "$bounded_probe/home/state"
+cat > "$bounded_probe/bin/tmux" <<'SH'
+#!/usr/bin/env bash
+sleep 30
+printf 'zsh\n'
+SH
+chmod +x "$bounded_probe/bin/tmux"
+printf 'window=sess:sm\nkind=secondmate\nharness=claude\nbackend=tmux\n' > "$bounded_probe/home/state/sm.meta"
+bounded_out=$(PATH="$bounded_probe/bin:$BASE_PATH" FM_HOME="$bounded_probe/home" FM_SECONDMATE_LIVENESS_PROBE_TIMEOUT=2 bash -c '
+  . "$1/bin/fm-secondmate-liveness-lib.sh"
+  fm_secondmate_liveness_probe "$FM_HOME/state/sm.meta" sm full
+  printf "%s|%s|%s|%s" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_STATE" "$FM_SM_LIVE_KILL" "$FM_SM_LIVE_REASON"
+' _ "$ROOT")
+case "$bounded_out" in
+  'skipped|unreadable|0|'*'exceeded 2s'*'endpoint preserved') ;;
+  *) fail "a timed-out endpoint read must not authorize recovery: $bounded_out" ;;
+esac
+pass 'a slow local backend probe is bounded and preserves the endpoint'

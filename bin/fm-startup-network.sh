@@ -13,7 +13,8 @@
 # composed from bounded local reads while these checks run concurrently in a
 # detached worker, and their result is reported back inline when it finishes in
 # time, or as a durable wake when it does not. The locked startup's bounded
-# inactive-outcome scan also runs here because its local current-state reads can
+# home-summary refresh and inactive-outcome scan also run here because their
+# reads can
 # be just as slow; that scan publishes its own findings to the durable wake queue.
 #
 # WHAT IS PRESERVED. Nothing is dropped. bin/fm-bootstrap.sh remains the single
@@ -224,7 +225,7 @@ worker_alive() {
 phase_label() {  # <phases>
   case "$1" in
     probe) printf 'GitHub authentication' ;;
-    probe,sweeps) printf 'GitHub authentication, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, and inactive terminal-outcome reconciliation' ;;
+    probe,sweeps) printf 'GitHub authentication, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, home-summary publication, and inactive terminal-outcome reconciliation' ;;
     *) printf 'the deferred network checks' ;;
   esac
 }
@@ -566,10 +567,12 @@ EOF
       downgraded=1
     fi
   fi
-  # One aggregate deadline covers both deferred operations. The inactive scan
+  # One aggregate deadline covers all deferred operations; summary publication
+  # runs concurrently so it cannot delay network probes or the inactive scan.
+  # The inactive scan
   # retains its own tighter per-scan bound inside this outer bound. Findings
   # need no report translation: the scan writes its ordinary durable
-  # inactive-outcome wakes directly. A child shell composes the two executable
+  # inactive-outcome wakes directly. A child shell composes the executable
   # owners only so fm_run_timed can govern them as one process group.
   # The sweeps get whatever the lock waits above left of the stage budget.
   budget=$(seconds_until "$stage_deadline")
@@ -579,8 +582,20 @@ EOF
       FM_BOOTSTRAP_NETWORK=only FM_BOOTSTRAP_NETWORK_LOCK_PID="$lock_pid" \
       bash -c '
         script_dir=$1
+        . "$script_dir/fm-timing-lib.sh"
+        (
+          stamp=$(fm_timing_now_ms)
+          "$script_dir/fm-home-summary-refresh.sh" --best-effort >/dev/null 2>&1 || true
+          fm_timing_record phase home-summary "$stamp"
+        ) &
+        summary_pid=$!
+        stamp=$(fm_timing_now_ms)
         "$script_dir/fm-inactive-reconcile.sh" scan --startup >/dev/null 2>&1 || true
-        exec "$script_dir/fm-bootstrap.sh"
+        fm_timing_record phase inactive-reconcile "$stamp"
+        "$script_dir/fm-bootstrap.sh"
+        bootstrap_rc=$?
+        wait "$summary_pid" || true
+        exit "$bootstrap_rc"
       ' _ "$SCRIPT_DIR" >"$out" 2>&1 || rc=$?
   else
     fm_run_timed "$budget" env FM_BOOTSTRAP_NETWORK=only FM_BOOTSTRAP_DETECT_ONLY=1 \

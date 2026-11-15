@@ -45,6 +45,7 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
 cat > "$FAKEBIN/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ "${FM_TEST_ENDPOINT_HANG:-0}" = 1 ]; then sleep 30; fi
 case "${1:-}" in
   display-message) printf '%%1\n' ;;
   capture-pane) printf 'fixture pane\n> \n' ;;
@@ -1245,3 +1246,63 @@ case "$report_out" in
     ;;
 esac
 pass "repeated publication failure is reported at session start until it clears"
+
+# Bound endpoint presence and agent reads together, outside the current-state
+# child's own bound. A hung backend must still yield a complete unknown row.
+bounded_snapshot=$(PATH="$FAKEBIN:$PATH" FM_HOME="$HOME_DIR" FM_TEST_ENDPOINT_HANG=1 \
+  FM_SNAPSHOT_CREW_STATE_TIMEOUT=2 "$SNAPSHOT" --json) \
+  || fail 'a hung endpoint prevented snapshot completion'
+printf '%s' "$bounded_snapshot" | jq -e '
+  .tasks[] | select(.id == "ledger-task")
+  | .endpoint.exists == null and .endpoint.agent_alive == "unknown"
+' >/dev/null || fail 'an expired endpoint read was treated as absence'
+pass 'endpoint hangs yield unknown observations without delaying publication indefinitely'
+
+# A row-composition rendezvous proves that the public producer composes all
+# four task rows concurrently rather than serializing after its bounded reads.
+ROW_HOME="$TMP_ROOT/concurrent-rows"
+ROW_BIN="$TMP_ROOT/row-bin"
+ROW_MARKERS="$TMP_ROOT/row-markers"
+mkdir -p "$ROW_HOME/state" "$ROW_HOME/data" "$ROW_HOME/config" "$ROW_HOME/projects/task" "$ROW_BIN" "$ROW_MARKERS"
+fm_git_init_commit "$ROW_HOME/projects/task"
+printf '## In flight\n' > "$ROW_HOME/data/backlog.md"
+for row_id in row-a row-b row-c row-d; do
+  printf -- '- [ ] %s - Row (repo: firstmate) (kind: ship)\n' "$row_id" >> "$ROW_HOME/data/backlog.md"
+  fm_write_meta "$ROW_HOME/state/$row_id.meta" "window=fmtest:fm-$row_id" \
+    "worktree=$ROW_HOME/projects/task" 'project=firstmate' 'kind=ship' 'harness=claude'
+  printf 'needs-decision [key=%s]: choose\n' "$row_id" > "$ROW_HOME/state/$row_id.status"
+done
+printf '\n## Queued\n\n## Done\n' >> "$ROW_HOME/data/backlog.md"
+cat > "$ROW_BIN/jq" <<'SH'
+#!/usr/bin/env bash
+previous=
+for arg in "$@"; do
+  if [ "$previous" = --argjson ] && [ "$arg" = current_state ]; then
+    : > "$FM_TEST_ROW_MARKERS/row-$$"
+    i=0
+    while [ "$i" -lt 100 ]; do
+      markers=("$FM_TEST_ROW_MARKERS"/row-*)
+      if [ "${#markers[@]}" -eq 4 ]; then
+        : > "$FM_TEST_ROW_MARKERS/overlap"
+        break
+      fi
+      sleep 0.1
+      i=$((i + 1))
+    done
+    [ -e "$FM_TEST_ROW_MARKERS/overlap" ] || exit 1
+    break
+  fi
+  previous=$arg
+done
+exec "$FM_TEST_ROW_JQ" "$@"
+SH
+chmod +x "$ROW_BIN/jq"
+# Resolve the real jq before the fake directory joins PATH, or the fake execs itself.
+ROW_REAL_JQ=$(command -v jq)
+PATH="$ROW_BIN:$FAKEBIN:$PATH" FM_TEST_ROW_JQ="$ROW_REAL_JQ" \
+  FM_TEST_ROW_MARKERS="$ROW_MARKERS" FM_HOME="$ROW_HOME" "$WRITER" \
+  || fail 'task row composition did not overlap'
+[ -e "$ROW_MARKERS/overlap" ] || fail 'no task row composition rendezvous'
+jq -e '.counts.endpoints == 4 and ([.decisions_open[].key] | sort) == ["row-a","row-b","row-c","row-d"]' \
+  "$ROW_HOME/state/home-summary.json" >/dev/null || fail 'concurrent composition lost rows or decisions'
+pass 'task rows compose concurrently while retaining every open decision'

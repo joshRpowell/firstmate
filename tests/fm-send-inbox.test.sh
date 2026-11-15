@@ -559,3 +559,21 @@ test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
+
+# Stale commit-only recovery uses this existing idempotent inbox plane.
+test_continuation_is_one_shot_even_after_ack() {
+  local dir err message
+  dir=$(setup_case one-shot-continuation)
+  err="$dir/send.err"
+  message="Continue the delivery contract now: run /no-mistakes for no-mistakes mode, or publish the review for direct-PR mode; report done only with the full review URL. Do not wait for another steer."
+  run_send "$dir" "$err" FM_SEND_IDEMPOTENT=1 -- t1 "$message" || fail "initial continuation failed"
+  run_send "$dir" "$err" FM_SEND_IDEMPOTENT=1 -- t1 "$message" || fail "pending retry failed"
+  [ ! -e "$dir/home/state/t1.inbox/002.msg" ] || fail "pending retry duplicated continuation"
+  mkdir -p "$dir/home/state/t1.inbox/handled"
+  mv "$dir/home/state/t1.inbox/001.msg" "$dir/home/state/t1.inbox/handled/001.msg"
+  run_send "$dir" "$err" FM_SEND_IDEMPOTENT=1 -- t1 "$message" || fail "handled retry failed"
+  [ ! -e "$dir/home/state/t1.inbox/002.msg" ] || fail "handled continuation was sent twice"
+  [ "$(record_body _ "$dir/home/state/t1.inbox/handled/001.msg")" = "$message" ] || fail "continuation body changed"
+  pass "commit-only continuation is sent once across stale wakes and acknowledgement"
+}
+test_continuation_is_one_shot_even_after_ack

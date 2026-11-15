@@ -305,8 +305,54 @@ test_build_refuses_malformed_payloads_before_touching_the_board() {
   set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
   [ "$rc" -ne 0 ] || fail "a non-HTTPS Landed PR URL was accepted"
 
+  for invalid_deadline in "tonight" "2026-02-29" "2026-10-20T24:00Z" "2026-10-20T19:30:00Z"; do
+    write_valid_payload "$data"
+    jq --arg deadline "$invalid_deadline" '.captains_call[0].deadline = $deadline' "$data" > "$data.tmp" \
+      && mv "$data.tmp" "$data"
+    set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+    [ "$rc" -ne 0 ] || fail "an invalid captains_call deadline was accepted: $invalid_deadline"
+  done
+
+  write_valid_payload "$data"
+  jq '.captains_call[0].if_unanswered = 3' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a non-string if_unanswered was accepted"
+
+  write_valid_payload "$data"
+  jq '.standing_calls = [{"key":"sample-task","repo":"sample","what":"Merged","rule":"docs on green","owner":"(main)"}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a standing call whose key is not standing.<id> was accepted"
+
+  write_valid_payload "$data"
+  jq '.standing_calls = [{"key":"standing.sc-1","repo":"sample","what":"Merged","rule":"docs on green",
+    "owner":"(main)","url":"javascript:alert(1)"}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a non-HTTPS standing call URL was accepted"
+
   assert_absent "$board" "a refused payload still produced a board"
   pass "build refuses malformed payloads before touching the board"
+}
+
+test_deadlines_and_standing_calls_are_optional_and_carried() {
+  local home data
+  home=$(make_home docketfields)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  jq '.captains_call[0].deadline = "2026-10-20T23:30Z"
+      | .captains_call[0].if_unanswered = "Nothing is decided; the fleet keeps working on other things."
+      | .captains_call[1].deadline = "2026-11-02"
+      | .standing_calls = [{"key":"standing.sc-20261020-ab12","repo":"sample","what":"Merged the docs PR",
+          "rule":"docs-only merge on green","owner":"(main)","at":"2026-10-20T15:00:00Z",
+          "url":"https://github.com/example/sample/pull/7"}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  run_board "$home" build "$data" >/dev/null \
+    || fail "a payload with deadlines, a default, and standing calls was refused"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    .captains_call[0].deadline == "2026-10-20T23:30Z"
+      and (.captains_call[0].if_unanswered | startswith("Nothing is decided"))
+      and .standing_calls[0].key == "standing.sc-20261020-ab12"
+  ' >/dev/null || fail "the built board did not carry the deadline, default, and standing calls it was given"
+  pass "deadlines, if-unanswered defaults, and standing calls are optional and carried into the board"
 }
 
 test_build_injects_binds_then_arms() {
@@ -772,6 +818,7 @@ test_build_refuses_a_nondecision_reconcile_value() {
 test_path_is_stable_and_home_scoped
 test_build_refuses_malformed_payloads_before_touching_the_board
 test_charted_kind_is_optional_and_accepts_both_values
+test_deadlines_and_standing_calls_are_optional_and_carried
 test_build_injects_binds_then_arms
 test_registration_cannot_consume_before_any_origin_binding
 test_build_does_not_bind_or_arm_when_session_start_fails

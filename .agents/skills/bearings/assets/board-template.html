@@ -256,6 +256,8 @@ a { color: inherit; text-decoration: none; }
   font-size: var(--fs-xs); font-weight: 800; color: var(--text-muted);
   border: 1.5px dashed var(--ink-300); border-radius: var(--radius-pill); padding: 5px 12px; width: fit-content;
 }
+.bb-row__acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.bb-row.is-queued .bb-row__acts .fm-btn { display: none; }
 .bb-empty { padding: 18px; font-size: var(--fs-sm); color: var(--text-muted); }
 
 /* ---- Charted Next dispatch picker ---- */
@@ -365,6 +367,17 @@ a { color: inherit; text-decoration: none; }
     </section>
   </div>
 
+  <section class="bb-section" id="bb-standing-section" hidden>
+    <div class="bb-section__head">
+      <span class="fm-sign fm-sign--eyebrow">
+        <svg class="fm-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
+        Calls made on your standing rules
+      </span>
+      <span class="fm-sign fm-sign--muted" id="bb-standing-sub"></span>
+    </div>
+    <div class="fm-card"><div class="bb-rows" id="bb-standing"></div></div>
+  </section>
+
   <footer class="bb-foot">
     <span class="bb-meta-mono" id="bb-provenance">-</span>
   </footer>
@@ -450,6 +463,25 @@ __FM_BEARINGS_BOARD_DATA__
     dated.sort(function (a, b) { return a.filed < b.filed ? 1 : (a.filed > b.filed ? -1 : 0); });
     return dated.concat(undated);
   }
+  /* Captain's Call reads deadline cards first, soonest first; a date-only
+     deadline counts as the end of that UTC day, and cards without a deadline
+     keep their payload order after every dated card. */
+  function deadlineKey(t) {
+    var d = t && typeof t.deadline === "string" ? t.deadline : "";
+    if (!d) return "";
+    return d.indexOf("T") < 0 ? d + "T23:59Z" : d;
+  }
+  function callOrder(rows) {
+    var dated = [], undated = [];
+    (rows || []).forEach(function (t, i) {
+      if (deadlineKey(t)) dated.push({ t: t, i: i }); else undated.push(t);
+    });
+    dated.sort(function (a, b) {
+      var ka = deadlineKey(a.t), kb = deadlineKey(b.t);
+      return ka < kb ? -1 : (ka > kb ? 1 : a.i - b.i);
+    });
+    return dated.map(function (x) { return x.t; }).concat(undated);
+  }
   var chartedMoreQueued = data.charted_more || 0;
   var chartedMoreWarnings = data.charted_warning_more || 0;
   function utf8ByteLength(text) { return new TextEncoder().encode(text).length; }
@@ -484,7 +516,7 @@ __FM_BEARINGS_BOARD_DATA__
     return row;
   }
 
-  data.captains_call.forEach(function (item) {
+  callOrder(data.captains_call).forEach(function (item) {
     var card = el("div", "fm-card fm-card--poster bb-decision");
     var pad = el("div", "bb-decision__pad");
 
@@ -496,6 +528,7 @@ __FM_BEARINGS_BOARD_DATA__
       top.appendChild(badge("solid", "decision"));
       top.appendChild(el("span", "bb-decision__repo", item.repo));
     }
+    if (item.deadline) top.appendChild(badge("warn", "due " + item.deadline));
     pad.appendChild(top);
 
     pad.appendChild(el("h3", "bb-decision__title", item.title));
@@ -514,6 +547,13 @@ __FM_BEARINGS_BOARD_DATA__
       if (item.decide) ctx.appendChild(ctxRow("decide", item.decide));
       pad.appendChild(ctx);
     }
+    /* the key is the call's stable short name: the captain can answer it by
+       that name in chat, so it never depends on a list position */
+    var callCtx = el("div", "bb-ctx");
+    callCtx.appendChild(ctxRow("name", item.key));
+    if (item.deadline) callCtx.appendChild(ctxRow("deadline", item.deadline));
+    if (item.if_unanswered) callCtx.appendChild(ctxRow("if unanswered", item.if_unanswered));
+    pad.appendChild(callCtx);
 
     var form = document.createElement("form");
     form.setAttribute("data-lavish-question", item.key);
@@ -619,6 +659,49 @@ __FM_BEARINGS_BOARD_DATA__
     deck.classList.add("bb-call--empty");
     deck.appendChild(el("div", "bb-empty", "Nothing needs your action right now."));
     stackNav.hidden = true;
+  }
+
+  /* Calls made on standing rules: after-the-fact review, each one reopenable */
+  var standing = Array.isArray(data.standing_calls) ? data.standing_calls : [];
+  if (standing.length) {
+    document.getElementById("bb-standing-section").hidden = false;
+    document.getElementById("bb-standing-sub").textContent =
+      standing.length + " to review";
+    var sc = document.getElementById("bb-standing");
+    standing.forEach(function (t) {
+      var row = el("div", "bb-row");
+      var main = el("div", "bb-row__main");
+      main.appendChild(el("div", "bb-row__title", t.what));
+      main.appendChild(el("div", "bb-row__sub",
+        t.rule + " · " + (t.repo || t.owner) + (t.at ? " · " + t.at : "")));
+      row.appendChild(main);
+      if (t.url) {
+        var link = el("a", "bb-row__pr", "#" + t.url.split("/").pop());
+        link.href = t.url; link.title = t.url; link.target = "_blank"; link.rel = "noopener";
+        row.appendChild(link);
+      }
+      var acts = el("div", "bb-row__acts");
+      [["reviewed", "Looks right"], ["reopen", "Reopen"]].forEach(function (pair) {
+        var b = el("button", "fm-btn fm-btn--sm " + (pair[0] === "reopen" ? "fm-btn--primary" : "fm-btn--gold"), pair[1]);
+        b.type = "button";
+        b.addEventListener("click", function () {
+          if (window.lavish && window.lavish.queuePrompt) {
+            window.lavish.queuePrompt(
+              "Standing-rule call " + pair[1].toLowerCase() + " - " + t.what,
+              { tag: "choice", text: t.what + " -> " + pair[0], element: row,
+                data: { schema: "fm-bearings-answer.v1", question: t.key, selection: pair[0], note: "" } }
+            );
+          }
+          row.classList.add("is-queued");
+        });
+        acts.appendChild(b);
+      });
+      var done = el("span", "bb-queued");
+      done.innerHTML = CHECK_SVG + " queued";
+      acts.appendChild(done);
+      row.appendChild(acts);
+      sc.appendChild(row);
+    });
   }
 
   /* Underway */

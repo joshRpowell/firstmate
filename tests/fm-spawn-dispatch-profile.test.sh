@@ -128,10 +128,12 @@ make_seeded_secondmate_home() {
   git -C "$home" init -q -b main
 }
 
+# Ship and scout launches also export the task scratch directory, which
+# tests/lib.sh roots at FM_SCRATCH_ROOT.
 task_inbox_export() {  # <home> <id>
   local state
   state=$(CDPATH='' cd -- "$1/state" && pwd -P) || fail "cannot resolve state dir $1/state"
-  printf "export FM_TASK_INBOX='%s'; " "$state/$2.inbox"
+  printf "export FM_SCRATCH='%s'; export FM_TASK_INBOX='%s'; " "$FM_SCRATCH_ROOT/$2" "$state/$2.inbox"
 }
 
 
@@ -2825,6 +2827,34 @@ test_claude_permission_mode_auto_reaches_scout_launch() {
   pass "config/claude-permission-mode=auto reaches scout launches too"
 }
 
+# config/secondmate-remote-control governs secondmate launches only: a ship or
+# scout Claude launch stays exactly what an absent file produces.
+test_secondmate_remote_control_skips_ship_and_scout() {
+  local rec id out status launch expected
+  id='rc-ship-z22'
+  rec=$(make_spawn_case rc-ship claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/secondmate-remote-control"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude ship spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
+  [ "$launch" = "$expected" ] || fail "secondmate-remote-control changed a ship launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
+
+  id='rc-scout-z23'
+  rec=$(make_spawn_case rc-scout claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/secondmate-remote-control"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+  status=$?
+  expect_code 0 "$status" "claude scout spawn with secondmate-remote-control should succeed"$'\n'"$out"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  [ -n "$launch" ] || fail "scout launch was not captured"
+  assert_not_contains "$launch" "--remote-control" "secondmate-remote-control must not reach a scout launch"
+  pass "config/secondmate-remote-control leaves ship and scout Claude launches unchanged"
+}
+
 # A Claude worker's Firstmate channel files all live outside its worktree cwd
 # (launch record in state/operational-inbox, steers in state/<id>.inbox, brief
 # in data/<id>), and since Claude Code 2.1.257 the first file-tool read of
@@ -3102,6 +3132,7 @@ test_claude_permission_mode_absent_defaults_to_bypass
 test_claude_permission_mode_auto_opts_into_model_reviewed_launch
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
+test_secondmate_remote_control_skips_ship_and_scout
 test_claude_worker_launch_covers_task_channel_dirs
 test_claude_permission_mode_invalid_refuses_before_endpoint_or_metadata
 test_non_claude_harness_ignores_claude_permission_mode

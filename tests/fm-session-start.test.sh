@@ -787,7 +787,9 @@ EOF
   : > "$home/data/captain.md"
   # secondmates.md, captain-shared.md, and learnings.md deliberately absent
 
-  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  out=$(FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" FM_SESSION_START_TIMING_LOG="$home/state/startup.timings" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$(cat "$home/state/startup.timings")" $'session-start\twake-queue\t' "startup stage timing missing"
+  wait_for_network_stage "$home" "$root" || fail "deferred home-summary publication never settled"
 
   jq -e --arg home "$home" '
     .schema == "fm-secondmate-home-summary.v1"
@@ -1491,7 +1493,7 @@ EOF
   printf 'window=sess:p-slow\nkind=ship\nbackend=herdr\n' > "$home/state/task-a-slow.meta"
   printf 'window=sess:p-live\nkind=ship\nbackend=herdr\n' > "$home/state/task-z-live.meta"
 
-  # The same fake hangs the side-band home summary before the endpoint section.
+  # The same fake hangs the deferred side-band summary independently.
   # Bound that unrelated refresh at 5s instead of paying its production 60s;
   # the endpoint's own 2s bound and descendant-cleanup assertions stay real.
   out=$(FM_HOME_SUMMARY_TIMEOUT=5 FM_SESSION_START_ENDPOINT_TIMEOUT=2 \

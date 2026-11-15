@@ -78,6 +78,15 @@
 # that date with a UTC timestamp) the template orders the section by, newest
 # first; a row with no comparable date keeps its payload order after every dated
 # row. Anything else in that field refuses rather than sorting on garbage.
+# A Captain's Call item MAY carry `deadline` (YYYY-MM-DD, or that date with a
+# UTC HH:MMZ time) and `if_unanswered`, the hold's default when it is never
+# answered; the template shows both and puts deadline cards first, soonest first.
+# The payload MAY carry `standing_calls`, calls made on a standing captain
+# approval for after-the-fact review. Each row has key `standing.<call-id>`,
+# what, rule, owner, and repo, plus optional at and https url. The template
+# offers "Looks right" and "Reopen" as the answers `reviewed` and `reopen` under
+# that key; the keyed-answer intake feeds nothing for it, and firstmate routes it
+# to bin/fm-standing-calls.sh in the owning home on the board wake.
 #
 # The board path is stable - $FM_HOME/.lavish/bearings-board.html - so a
 # re-invocation rebuilds the same file in place, which keeps the same Lavish
@@ -128,6 +137,16 @@ validate_payload() {  # <data.json>
     def optional_filed:
       (has("filed") | not) or (.filed == null) or (.filed | valid_filed);
     def optional_string($name): (has($name) | not) or (.[$name] | type == "string");
+    def optional_deadline:
+      (has("deadline") | not) or (.deadline == null)
+      or (.deadline
+        | . as $deadline
+        | type == "string"
+          and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}Z)?$")
+          and (if test("T")
+            then try (((sub("Z$"; ":00Z")) | fromdateiso8601 | strftime("%Y-%m-%dT%H:%MZ")) == $deadline) catch false
+            else try (((. + "T00:00:00Z") | fromdateiso8601 | strftime("%Y-%m-%d")) == $deadline) catch false
+            end));
     def optional_https_url($name):
       (has($name) | not)
       or (.[$name]
@@ -161,6 +180,8 @@ validate_payload() {  # <data.json>
       and optional_subject
       and (if has("subject") then .type == "decision" else true end)
       and (optional_string("freeform_hint"))
+      and optional_deadline
+      and ((has("if_unanswered") | not) or (.if_unanswered == null) or (.if_unanswered | type == "string"))
       and ((has("close") | not) or (.close == "done" or .close == "release"))
       and ((has("allow_freeform") | not) or (.allow_freeform | type == "boolean"))
       and ((has("recommend_value") | not)
@@ -184,6 +205,12 @@ validate_payload() {  # <data.json>
       and ((has("kind") | not) or (.kind == "queued" or .kind == "warning"))
       and optional_filed
       and (if .kind == "warning" then .dispatchable == false else true end);
+    def standing_item:
+      type == "object" and repo_marker
+      and (.key | type == "string" and test("^standing\\.[A-Za-z0-9._-]{1,119}$"))
+      and (.what | nonempty_string) and (.rule | nonempty_string) and (.owner | nonempty_string)
+      and optional_string("at")
+      and optional_https_url("url");
     type == "object"
     and (.schema == $schema)
     and (.home | nonempty_string)
@@ -201,6 +228,8 @@ validate_payload() {  # <data.json>
     and ([.underway[] | underway_item] | all)
     and ([.landed[] | landed_item] | all)
     and ([.charted[] | charted_item] | all)
+    and ((has("standing_calls") | not)
+      or ((.standing_calls | type == "array") and ([.standing_calls[] | standing_item] | all)))
   ' "$1" >/dev/null
 }
 

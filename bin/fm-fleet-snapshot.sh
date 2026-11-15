@@ -113,6 +113,8 @@
 #     Which closed rows a home contributes is bin/fm-landed-lib.sh's rule, shared
 #     with the bearings projection so one Recently Landed section has one owner.
 #   contributions: cached owned-contribution coverage; fm-contributions.sh owns it.
+#   standing_calls: this home's calls made on a standing captain approval that
+#     still await review; bin/fm-standing-calls.sh owns the record.
 #   secondmate_guidance: return-channel action note for renderers and bearings.
 #
 # --contribution-input prints only the canonical backlog/tasks ownership pair,
@@ -164,6 +166,7 @@ FM_SNAPSHOT_SECONDMATE_MAX_BYTES=${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}
 FM_SNAPSHOT_SECONDMATE_CHILDREN=${FM_SNAPSHOT_SECONDMATE_CHILDREN:-20}
 FM_SNAPSHOT_SECONDMATE_QUEUED=${FM_SNAPSHOT_SECONDMATE_QUEUED:-20}
 FM_SNAPSHOT_SECONDMATE_DECISIONS=${FM_SNAPSHOT_SECONDMATE_DECISIONS:-20}
+FM_SNAPSHOT_STANDING_CALLS=${FM_SNAPSHOT_STANDING_CALLS:-20}
 FM_SNAPSHOT_TERMINAL_LINES=${FM_SNAPSHOT_TERMINAL_LINES:-8}
 FM_SNAPSHOT_TERMINAL_BYTES=${FM_SNAPSHOT_TERMINAL_BYTES:-4096}
 FM_SNAPSHOT_TERMINAL_TIMEOUT=${FM_SNAPSHOT_TERMINAL_TIMEOUT:-2}
@@ -196,6 +199,7 @@ validate_positive_bound FM_SNAPSHOT_SECONDMATE_MAX_BYTES "$FM_SNAPSHOT_SECONDMAT
 validate_positive_bound FM_SNAPSHOT_SECONDMATE_CHILDREN "$FM_SNAPSHOT_SECONDMATE_CHILDREN"
 validate_positive_bound FM_SNAPSHOT_SECONDMATE_QUEUED "$FM_SNAPSHOT_SECONDMATE_QUEUED"
 validate_positive_bound FM_SNAPSHOT_SECONDMATE_DECISIONS "$FM_SNAPSHOT_SECONDMATE_DECISIONS"
+validate_positive_bound FM_SNAPSHOT_STANDING_CALLS "$FM_SNAPSHOT_STANDING_CALLS"
 validate_positive_bound FM_SNAPSHOT_TERMINAL_LINES "$FM_SNAPSHOT_TERMINAL_LINES"
 validate_positive_bound FM_SNAPSHOT_TERMINAL_BYTES "$FM_SNAPSHOT_TERMINAL_BYTES"
 validate_positive_bound FM_SNAPSHOT_TERMINAL_TIMEOUT "$FM_SNAPSHOT_TERMINAL_TIMEOUT"
@@ -257,6 +261,11 @@ queued with hold_reason, hold_kind, hold_until,
 hold_bucket, hold_age_days, and plural blocker fields for downstream
 projections. A captain hold is actionable only when every blocker is Done, any
 hold-until date has arrived, and an undated hold remains below the aging threshold.
+A captain hold's optional if-unanswered text and deadline ride along as
+hold_if_unanswered and hold_deadline, and decisions_open lists holds with a
+deadline first, soonest first. standing_calls carries this home's calls made on
+a standing captain approval that still await review (bin/fm-standing-calls.sh
+list --json), bounded by FM_SNAPSHOT_STANDING_CALLS (default 20).
 Cross-home collection uses FM_SNAPSHOT_SECONDMATES (default 20, 0 lifts the
 count bound) and FM_SNAPSHOT_SECONDMATE_MAX_BYTES.
 Every sampled remote home's state/home-summary.json is fetched concurrently
@@ -267,13 +276,11 @@ schema, even when it contains no captain holds; older summaries are rejected. A
 home with neither a valid current ledger nor a valid current cached copy is
 reported unreadable with the reason; collection never computes a summary in
 that home.
-Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT
-(default 10 seconds); a read that hits the bound reports state unknown. Local task
-observations run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks
-(default 8), each task's status-history fold and row composition running in its
-own observation worker, and each batch waits for its slowest task before the next
-batch starts. That fold and the bounded current-state read both scan the task's
-whole status history, so collection time still grows with accumulated history.
+Each local per-task current-state read and its independent endpoint-presence/agent
+read pair are bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT (default 10 seconds).
+An expired read reports unknown, never endpoint absence. Local task observations,
+status folding, and row composition run in batches of up to
+FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks (default 8).
 Remote secondmate endpoint liveness is not probed by this command.
 Terminal contradiction evidence uses
 FM_SNAPSHOT_TERMINAL_LINES, FM_SNAPSHOT_TERMINAL_BYTES, and
@@ -506,6 +513,8 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              hold_kind:metadata($rest; "hold-kind"),
              hold_until:metadata($rest; "hold-until"),
              hold_set:null,
+             hold_if_unanswered:null,
+             hold_deadline:null,
              blocked_by:cap($rest; ".*blocked-by:[[:space:]]*(?<v>[^[:space:])]+).*"),
              blocked_by_ids:blocked_by_ids($rest),
              blocked_reason:blocked_reason($rest),
@@ -542,6 +551,15 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
     | .records |= map(
         if (.body_lines | length) > 0 then
           .hold_set = cap(.body_lines[0]; "^Captain hold set:[[:space:]]*(?<v>[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?)$")
+          | (if .hold_set == null then []
+             else [ .body_lines[1:][]
+                    | if test("^Captain hold (origin|if unanswered|deadline): ") then . else null end ]
+                  | (index([null]) // length) as $end | .[:$end]
+             end) as $annotations
+          | .hold_if_unanswered = ([ $annotations[] | cap(.; "^Captain hold if unanswered: (?<v>.+)$") | select(. != null) ][0] // null)
+          | .hold_deadline = ([ $annotations[]
+                                | cap(.; "^Captain hold deadline: (?<v>[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}Z)?)$")
+                                | select(. != null) ][0] // null)
           | .local_note = (.local_note
               // (if any(.body_lines[];
                     test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))
@@ -667,13 +685,24 @@ prefetch_task_observations() {  # <meta> <id>
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
     if [ -n "$target" ]; then
-      if fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1; then
-        endpoint_exists=true
+      # Bound the endpoint pair as one read, independently of crew-state.
+      # A timeout is unknown, never proof that a live endpoint disappeared.
+      # shellcheck disable=SC2016 # Positional parameters belong to the child.
+      if fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" bash -c '
+        . "$1/fm-backend.sh"
+        exists=false
+        fm_backend_target_exists "$2" "$3" "fm-$4" >/dev/null 2>&1 && exists=true
+        alive=not_checked
+        if [ "$5" = secondmate ]; then
+          alive=$(fm_backend_agent_alive "$2" "$3" 2>/dev/null || printf unknown)
+        fi
+        printf "endpoint_exists=%s\nagent_alive=%s\n" "$exists" "$alive"
+      ' _ "$SCRIPT_DIR" "$backend" "$target" "$id" "$kind" > "$endpoint_file"; then
+        endpoint_exists=$(meta_value "$endpoint_file" endpoint_exists)
+        agent_alive=$(meta_value "$endpoint_file" agent_alive)
       else
-        endpoint_exists=false
-      fi
-      if [ "$kind" = secondmate ]; then
-        agent_alive=$(fm_backend_agent_alive "$backend" "$target" 2>/dev/null || printf unknown)
+        endpoint_exists=null
+        agent_alive=unknown
       fi
     fi
   else
@@ -682,9 +711,7 @@ prefetch_task_observations() {  # <meta> <id>
     agent_alive=unknown
   fi
 
-  # The whole-stream open-decision fold costs time proportional to the task's
-  # status history, so it runs here while the bounded current-state read is
-  # still outstanding rather than after every read has finished.
+  # Fold status while the independent backend/current-state reads complete.
   status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
   # All mutable observations must belong to the metadata generation captured in
@@ -702,15 +729,9 @@ prefetch_task_observations() {  # <meta> <id>
   task_json_row "$meta" "$id" > "$SNAPSHOT_TASK_DIR/$id.row"
 }
 
-# Each task's observations and row composition are independent of every other
-# task's. Start each task's current-state and endpoint reads together, fold its
-# status history while they run, and compose its row in the same worker. Workers
-# run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks and each batch
-# waits for its slowest task, so a fleet pays its slowest task once per batch
-# rather than every task's no-mistakes response window and status history in
-# series, while every command bound remains owned by fm-timeout-lib.sh. The fold
-# still scans each task's whole history, so a batch's cost grows with its longest
-# accumulated history.
+# Independent tasks fold their histories and compose rows in the same bounded
+# observation batch, while their current-state and endpoint reads run together.
+# One slow task costs its batch once; fm-timeout-lib.sh owns each read bound.
 prefetch_task_current_states() {
   local meta captured_meta id active=0 index=0 rc=0
   local -a pids=()
@@ -761,7 +782,7 @@ prefetch_task_current_states() {
   fi
 }
 
-# Compose one task row from the observations its own worker captured.
+# Compose from the same generation and observations captured by this worker.
 task_json_row() {  # <captured-meta> <id>
   local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
@@ -999,7 +1020,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
     --argjson decisions_n "$FM_SNAPSHOT_SECONDMATE_DECISIONS" \
     --argjson landed_n "$FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME" \
     --slurpfile backlog "$1" \
-    --slurpfile tasks "$2" --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" "$FM_LANDED_JQ_DEFS"'
+    --slurpfile tasks "$2" --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" \
+    --slurpfile standing_calls "$STANDING_CALLS_JSON_FILE" "$FM_LANDED_JQ_DEFS"'
     ($backlog[0]) as $backlog
     | ($tasks[0]) as $tasks
     | def trunc($n):
@@ -1010,6 +1032,10 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
       | if ($filed | type) != "string" then null
         elif ($filed | test("T")) then try ($filed | fromdateiso8601) catch null
         else try (($filed + "T00:00:00Z") | fromdateiso8601) catch null end;
+    def deadline_first:
+      sort_by(if .hold_deadline == null then [1, ""]
+              elif (.hold_deadline | test("T")) then [0, .hold_deadline]
+              else [0, .hold_deadline + "T23:59Z"] end);
     def newest_filed_first:
       to_entries
       | sort_by((.value | filed_epoch) as $epoch
@@ -1031,7 +1057,10 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              question:(.title + ": " + .hold_reason),
             hold_until:(.hold_until // null),
             hold_bucket:(.hold_bucket // null),
-            hold_age_days:(.hold_age_days // null),source:"backlog"} ]) as $captain_holds_all
+            hold_age_days:(.hold_age_days // null),
+            hold_if_unanswered:((.hold_if_unanswered // null) | if . == null then null else trunc(300) end),
+            hold_deadline:(.hold_deadline // null),source:"backlog"} ]
+       | deadline_first) as $captain_holds_all
     | ([ $backlog.records[]? | select(landed_record)
          | {id:(.id | trunc(120)),title:(.title | trunc(120)),
             kind:((.kind // null) | if . == null then null else trunc(40) end),
@@ -1125,6 +1154,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
         schema:"fm-secondmate-home-summary.v1",
         hold_classifier_schema:"fm-captain-hold-buckets.v1",
         contributions:$contributions[0],
+        standing_calls:$standing_calls[0],
         generated:$generated,
         generated_epoch:$generated_epoch,
         home:$home,
@@ -1146,6 +1176,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           hold_until:((.hold_until // null) | if . == null then null else trunc(40) end),
           hold_bucket:(.hold_bucket // null),
           hold_age_days:(.hold_age_days // null),
+          hold_if_unanswered:((.hold_if_unanswered // null) | if . == null then null else trunc(300) end),
+          hold_deadline:(.hold_deadline // null),
           captain_actionable:(.captain_actionable // false),
           repo:((.repo // null) | if . == null then null else trunc(120) end),
           kind:((.kind // null) | if . == null then null else trunc(40) end),
@@ -1913,6 +1945,7 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
          active_children:$summary.active_children,
          decisions_open:$summary.decisions_open,holds:$summary.holds,queued:$summary.queued,
          contributions:($summary.contributions // null),
+         standing_calls:($summary.standing_calls // null),
          landed:$summary.landed,endpoints:$summary.endpoints,counts:$summary.counts,omitted:$summary.omitted,
          parent_event:{raw:$event_raw,note:$event_note,age_seconds:$event_age,open_activities:$activities,open_decisions:$decisions,activity_scan:$activity_scan,reconciliation:$reconciliation},
          terminal_evidence:$terminal,contradiction:$contradiction}' >> "$records_file" || return 1
@@ -2053,6 +2086,16 @@ FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot 
   "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" \
   || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
 
+# Calls this home made on a standing captain approval and the captain has not
+# reviewed yet. An unreadable record is published as unavailable rather than
+# failing the snapshot, because review data must never hide the fleet.
+STANDING_CALLS_JSON_FILE="$JSON_TRANSPORT_DIR/standing-calls.json"
+FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+  "$SCRIPT_DIR/fm-standing-calls.sh" list --json --limit "$FM_SNAPSHOT_STANDING_CALLS" \
+  > "$STANDING_CALLS_JSON_FILE" 2>/dev/null \
+  || printf '%s\n' '{"schema":"fm-standing-calls.v1","available":false,"open_count":0,"calls":[],"malformed":0}' \
+    > "$STANDING_CALLS_JSON_FILE"
+
 if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
   secondmate_home_summary_json "$BACKLOG_JSON_FILE" "$TASKS_JSON_FILE" \
     || { echo "fm-fleet-snapshot: secondmate home summary failed" >&2; exit 1; }
@@ -2080,6 +2123,7 @@ jq -n \
   --slurpfile tasks "$TASKS_JSON_FILE" \
   --slurpfile main_inventory "$MAIN_INVENTORY_JSON_FILE" \
   --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" \
+  --slurpfile standing_calls "$STANDING_CALLS_JSON_FILE" \
   --slurpfile scout_reports "$SCOUT_REPORTS_JSON_FILE" \
   --slurpfile secondmate_current "$SECONDMATE_CURRENT_JSON_FILE" \
   --slurpfile secondmate_landed "$SECONDMATE_LANDED_JSON_FILE" \
@@ -2101,6 +2145,7 @@ jq -n \
      tasks:($tasks | map(. + {backlog:backlog_by_id(.id)})),
      main_inventory:$main_inventory,
      contributions:$contributions[0],
+     standing_calls:$standing_calls[0],
      scout_reports:($scout_reports | map(. + {kind:report_kind(.id)})),
      secondmate_current:$secondmate_current,
      secondmate_landed:$secondmate_landed,

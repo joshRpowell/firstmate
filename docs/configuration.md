@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session), and the [per-project worker environment](#per-project-worker-environment-configspawn-env) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -101,6 +101,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
+- The append-only review record of calls made on a standing captain approval, `data/standing-calls.jsonl` (`bin/fm-standing-calls.sh`).
 
 `state/` holds runtime records:
 
@@ -113,6 +114,8 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+
+A secondmate home's own Treehouse worktree pools live outside the home, under `~/.treehouse-homes/<home key>/`, so a worker never inherits the home's own `CLAUDE.md`/`AGENTS.md` and its task worktrees always come from its own project clones (`fm_treehouse_home_root` in `bin/fm-wake-lib.sh`); the root home keeps Treehouse's default root.
 
 `config/` holds local gitignored operating choices, including explicit extension bindings under `config/extensions.d/`.
 
@@ -966,8 +969,9 @@ The script's header owns the report line, the published document's fields, the v
 The optional local, gitignored `config/ready-after-green` presence flag opts a secondmate home into publishing its child's PR-ready parent line only after the child has reported checks green.
 Create it with `touch "$FM_HOME/config/ready-after-green"`; remove it to restore the default.
 It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line when it registers the PR, whatever the state of the checks.
-With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
-A registration made earlier publishes nothing, and registering again after the green report publishes the line.
+With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the latest worker status is a `done` line reporting `PR <url> checks green` for that same PR, with any text around it.
+A registration made earlier publishes nothing; the existing scan publishes the later green report even when the poll is already armed.
+Merge-time re-registration never publishes a PR-ready line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
 The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
 The flag is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
@@ -1517,6 +1521,16 @@ Those inherited values are defaults and rules only; `fm-spawn` still permits a c
 
 `config/secondmate-harness` is not inherited because secondmates do not launch secondmates.
 
+### Show Claude secondmates in Remote Control
+
+The optional local, gitignored `config/secondmate-remote-control` makes every local Claude secondmate launch from this home, fresh spawn and every relaunch path alike, add Claude Code's `--remote-control <secondmate-id>` flag.
+Each mate's session then appears in Claude Code Remote Control under its own id, so it can be watched and steered from claude.ai or the mobile app.
+The file's presence is the whole setting and its content is ignored; an absent file leaves every launch unchanged.
+Ship and scout launches, raw launch commands, remote secondmate routes, and secondmates on any harness other than `claude` never get the flag, because Firstmate does not assume an equivalent for other runtimes.
+A change reaches each mate at its next spawn or relaunch.
+Like `config/secondmate-harness`, `config/secondmate-remote-control` is not inherited, because it governs only how this home launches its own secondmates.
+[`fm-spawn.sh`](../bin/fm-spawn.sh) owns the flag.
+
 ### Installed hooks and launch details
 
 For grok, `fm-spawn.sh` installs one firstmate-owned global turn-end hook under `$GROK_HOME/hooks/`, or `~/.grok/hooks/` when `GROK_HOME` is unset, and drops a per-task `.fm-grok-turnend` pointer in the worktree, with teardown removing the task token and pointer.
@@ -1962,6 +1976,24 @@ A repository whose config sets `core.hooksPath` to the empty string runs no proj
 When stripping is enabled, the hooks directory is read-only, so a hook manager run inside a fleet pane (lefthook's npm postinstall, `pre-commit install`) fails instead of displacing the strip; install a project's hooks from outside the pane, where the wrappers chain them.
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
+
+## Per-project worker environment (config/spawn-env)
+
+The optional local, gitignored `config/spawn-env` sets environment variables for every worker and scout Firstmate launches for a named project, on a fresh spawn and on a relaunch alike.
+Use it when a project's own tools locate their checkout through an environment variable, so a worker's tools resolve to its isolated task copy rather than another clone of the same repository.
+Each line reads `<project> <NAME>=<value>`, where `<project>` is the project directory's name as registered in `data/projects.md`; blank lines and lines beginning with `#` are ignored.
+In the value, the token `{worktree}` becomes the task's isolated copy path, and nothing else expands, so quotes, `$`, and spaces are kept as written.
+For example, `trellises_os TRELLISES_ROOT={worktree}` launches every trellises_os worker with `TRELLISES_ROOT` pointing at its own copy.
+The variables survive `config/launch-env-allowlist` filtering without being listed there, and secondmate launches are unaffected.
+A malformed line, an unknown `{token}`, or a name Firstmate sets itself, such as any `FM_*` name, stops the spawn before anything is created.
+The file is not inherited into secondmate homes, so set it in the home that launches the project's workers.
+[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the exact syntax and refusals, with regression coverage in [`tests/fm-spawn-env.test.sh`](../tests/fm-spawn-env.test.sh).
+
+### Task scratch directory
+
+Every worker and scout launch also receives `FM_SCRATCH`, a private directory at `~/.cache/fm-scratch/<task-id>` for big or sensitive working copies, so they stay off a shared `/tmp`.
+The directory is mode 0700, survives a relaunch, and is removed when the task is cleaned up; it is never created for a secondmate.
+[`fm-scratch.sh`](../bin/fm-scratch.sh) owns the directory contract, including which home may remove it, with regression coverage in [`tests/fm-scratch.test.sh`](../tests/fm-scratch.test.sh).
 
 ## Project capacity (config/project-capacity)
 

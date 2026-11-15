@@ -285,14 +285,19 @@ land_on_origin_main() {
 
 # Override GitHub lookups to report PR 7 as merged with the supplied head.
 add_gh_pr_merged_for_head() {
-  local case_dir=$1 head=$2
+  local case_dir=$1 head=$2 state=${3:-merged} record_state=MERGED
+  [ "$state" != open ] || record_state=OPEN
+  printf '%s\n' "$state" > "$case_dir/pr-fixture-state"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
+state=$(cat "$(dirname "$0")/../pr-fixture-state")
 case "${1:-} ${2:-}" in
   "pr list")
-    printf '%s\n' "count: 1 (showing first 1)" "pull_requests[1]{number,state}:" "  7,merged" ; exit 0 ;;
+    printf '%s\n' "count: 1 (showing first 1)" "pull_requests[1]{number,state}:" "  7,$state" ; exit 0 ;;
   "pr view")
-    printf '%s\n' "pull_request:" "  number: 7" "  state: merged" '  merged: "2026-06-26T00:00:00Z"' ; exit 0 ;;
+    printf '%s\n' "pull_request:" "  number: 7" "  state: $state"
+    [ "$state" != merged ] || printf '%s\n' '  merged: "2026-06-26T00:00:00Z"'
+    exit 0 ;;
 esac
 exit 0
 SH
@@ -301,7 +306,7 @@ SH
 case "\${1:-} \${2:-}" in
   "pr view")
     case " \$* " in
-      *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' 'MERGED' '$head' 'https://github.com/example/repo/pull/7' ; exit 0 ;;
+      *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' '$record_state' '$head' 'https://github.com/example/repo/pull/7' ; exit 0 ;;
       *"headRefOid"*) printf '%s\n' '$head' ; exit 0 ;;
     esac
     ;;
@@ -1198,6 +1203,41 @@ test_no_mistakes_origin_remote_allows() {
   grep -F 'blockers are gone and date is due' "$case_dir/stdout" >/dev/null \
     || fail "nm-origin: teardown manual prompt did not preserve date-gate check"
   pass "no-mistakes worktree with HEAD on origin is torn down (no regression)"
+}
+
+# The task scratch directory spawn exported as FM_SCRATCH is removed with the
+# task, while an equal task id's scratch owned by another home is left alone
+# with a warning that does not stop cleanup.
+test_teardown_removes_task_scratch() {
+  local case_dir rc scratch other owner
+  for owner in self other; do
+    case_dir=$(make_case "scratch-$owner")
+    write_meta "$case_dir" no-mistakes ship
+    wt_commit "$case_dir" "shippable work"
+    git -C "$case_dir/wt" push -q origin fm/task-x1
+    git -C "$case_dir/project" fetch -q origin
+    mkdir -p "$case_dir/user-home" "$case_dir/other-home"
+    other=$case_dir
+    [ "$owner" = self ] || other="$case_dir/other-home"
+    scratch=$(HOME="$case_dir/user-home" FM_HOME="$other" "$ROOT/bin/fm-scratch.sh" create task-x1) \
+      || fail "scratch-$owner: could not create the scratch fixture: $scratch"
+    printf 'copy\n' > "$scratch/big-copy"
+
+    set +e
+    HOME="$case_dir/user-home" FM_HOME="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+
+    expect_code 0 "$rc" "scratch-$owner: teardown should succeed: $(cat "$case_dir/stderr")"
+    if [ "$owner" = self ]; then
+      [ ! -e "$scratch" ] || fail "scratch-self: teardown left the task scratch directory"
+    else
+      [ -f "$scratch/big-copy" ] || fail "scratch-other: teardown removed another home's scratch directory"
+      grep -q 'scratch directory was left in place' "$case_dir/stderr" \
+        || fail "scratch-other: teardown did not warn about the retained scratch: $(cat "$case_dir/stderr")"
+    fi
+  done
+  pass "teardown removes its own task scratch and leaves another home's equal-id scratch with a warning"
 }
 
 test_no_mistakes_truly_unpushed_refuses() {
@@ -3190,7 +3230,7 @@ test_secondmate_pr_registration_publishes_ready_line() {
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
-  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head" open
 
   FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
     PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 "$url" > "$case_dir/pr-check.out" 2> "$case_dir/pr-check.err" \
@@ -3209,7 +3249,7 @@ test_secondmate_pr_registration_publishes_ready_line() {
   case_dir=$(make_case main-pr-ready)
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" feature.txt hello "add feature"
-  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)" open
   FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
     PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 "$url" >/dev/null 2> "$case_dir/pr-check.err" \
     || fail "main-pr-ready: fm-pr-check failed"
@@ -3234,7 +3274,7 @@ test_secondmate_pr_ready_line_waits_for_green_when_opted_in() {
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
-  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head" open
   run() {
     FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
       PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 "$url" > "$case_dir/pr-check.out" 2> "$case_dir/pr-check.err" \
@@ -3282,7 +3322,7 @@ test_secondmate_pr_ready_line_follows_green_report_with_trailing_text() {
   write_meta "$case_dir" no-mistakes ship
   wt_commit_file "$case_dir" feature.txt hello "add feature"
   pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
-  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head" open
   : > "$case_dir/home/config/ready-after-green"
   run() {
     FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
@@ -5431,6 +5471,74 @@ test_leaked_tasktmp_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
 }
 
+# Claude Code's per-session scratch lives at
+# <CLAUDE_CODE_TMPDIR>/claude-<uid>/<slug of the session cwd>/<session-id>/.
+claude_tmp_slug() {  # <path>
+  printf '%s' "$1" | LC_ALL=C tr -c 'a-zA-Z0-9' '-'
+}
+
+test_claude_session_tmp_for_the_worktree_is_removed() {
+  local case_dir rc=0 root wt_dir other_dir home_dir
+  case_dir=$(make_case claude-session-tmp)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  root="$case_dir/claude-tmp/claude-$(id -u)"
+  wt_dir="$root/$(claude_tmp_slug "$case_dir/wt")"
+  other_dir="$root/$(claude_tmp_slug "$case_dir/other-wt")"
+  home_dir="$root/$(claude_tmp_slug "$case_dir")"
+  mkdir -p "$wt_dir/session-a/scratchpad" "$wt_dir/session-b" \
+    "$other_dir/session-c" "$home_dir/session-d"
+  printf 'scratch\n' > "$wt_dir/session-a/scratchpad/big.out"
+
+  CLAUDE_CODE_TMPDIR="$case_dir/claude-tmp/" run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "claude-session-tmp: teardown should succeed"
+  assert_absent "$wt_dir" "claude-session-tmp: the worktree's Claude session temp survived teardown"
+  assert_present "$other_dir/session-c" "claude-session-tmp: another worktree's Claude session temp was removed"
+  assert_present "$home_dir/session-d" "claude-session-tmp: the supervising home's Claude session temp was removed"
+  assert_present "$root" "claude-session-tmp: the per-uid Claude temp root was removed"
+  pass "teardown removes only the exact worktree's Claude Code session temp"
+}
+
+test_absent_claude_session_tmp_is_a_noop() {
+  local case_dir rc=0
+  case_dir=$(make_case claude-session-tmp-absent)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  CLAUDE_CODE_TMPDIR="$case_dir/claude-tmp" run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "claude-session-tmp-absent: teardown should succeed"
+  assert_absent "$case_dir/claude-tmp" "claude-session-tmp-absent: teardown created a Claude temp root"
+  assert_no_grep "Claude" "$case_dir/stderr" "claude-session-tmp-absent: an absent Claude temp produced a warning"
+  pass "teardown with no Claude Code session temp is a silent no-op"
+}
+
+test_symlinked_claude_session_tmp_is_never_followed() {
+  local case_dir rc=0 root target
+  case_dir=$(make_case claude-session-tmp-symlink)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  root="$case_dir/claude-tmp/claude-$(id -u)"
+  target="$case_dir/precious"
+  mkdir -p "$root" "$target"
+  printf 'keep\n' > "$target/file"
+  ln -s "$target" "$root/$(claude_tmp_slug "$case_dir/wt")"
+
+  CLAUDE_CODE_TMPDIR="$case_dir/claude-tmp" run_teardown "$case_dir" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "claude-session-tmp-symlink: teardown should still succeed"
+  assert_present "$target/file" "claude-session-tmp-symlink: teardown followed a symlinked session temp"
+  [ -L "$root/$(claude_tmp_slug "$case_dir/wt")" ] \
+    || fail "claude-session-tmp-symlink: the symlink itself was removed instead of left for inspection"
+  assert_grep "is not a directory owned by this user" "$case_dir/stderr" \
+    "claude-session-tmp-symlink: teardown did not warn about the symlinked session temp"
+  pass "teardown leaves a symlinked Claude session temp in place and warns"
+}
+
 test_lsof_absent_reaps_tmux_process_group() {
   local case_dir rc pid path_without_lsof
   case_dir=$(make_case lsof-absent-process-group-reap)
@@ -6610,6 +6718,7 @@ test_reachable_work_needs_no_fetch
 test_hung_fetch_is_bounded_and_refuses
 test_gate_remote_is_not_refreshed_into_landed
 test_no_mistakes_origin_remote_allows
+test_teardown_removes_task_scratch
 test_no_mistakes_truly_unpushed_refuses
 test_no_mistakes_mirror_only_branch_refuses
 test_local_only_force_overrides_unpushed
@@ -6721,6 +6830,9 @@ test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
+test_claude_session_tmp_for_the_worktree_is_removed
+test_absent_claude_session_tmp_is_a_noop
+test_symlinked_claude_session_tmp_is_never_followed
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed

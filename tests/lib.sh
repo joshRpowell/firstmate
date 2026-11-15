@@ -447,6 +447,11 @@ fm_test_tmproot() {
   printf '%s\n' "$root"
 }
 
+# Every spawn under test writes its task scratch directory here rather than the
+# developer's real ~/.cache/fm-scratch (bin/fm-scratch.sh honors FM_SCRATCH_ROOT).
+FM_SCRATCH_ROOT=$(fm_test_tmproot fm-scratch-root) || return 1
+export FM_SCRATCH_ROOT
+
 trap fm_test_cleanup EXIT
 trap 'fm_test_cleanup; exit 130' INT
 trap 'fm_test_cleanup; exit 143' TERM

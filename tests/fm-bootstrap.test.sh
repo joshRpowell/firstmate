@@ -561,6 +561,27 @@ test_absent_tool_cases_hide_a_real_install_in_the_base_path() {
   pass "bootstrap: an absent-tool case hides the tool in the fallback base path"
 }
 
+test_axi_node_unavailable() {
+  local tool d fakebin out
+  for tool in tasks-axi gh-axi quota-axi chrome-devtools-axi lavish-axi; do
+    d="$TMP_ROOT/node-unavailable-$tool"
+    mkdir -p "$d/home/config"
+    printf 'manual\n' > "$d/home/config/backlog-backend"
+    fakebin=$(make_fake_toolchain "$d")
+    cat > "$fakebin/$tool" <<'SH'
+#!/usr/bin/env bash
+printf 'mise ERROR %s is not provided by the active node@26.13.1\nmise use -g node@24.11.0\n' "${0##*/}" >&2
+exit 1
+SH
+    chmod +x "$fakebin/$tool"
+    out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$d/home" FM_ROOT_OVERRIDE="$d/home" FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_BOOTSTRAP_NETWORK=local "$ROOT/bin/fm-bootstrap.sh")
+    assert_contains "$out" "AXI_NODE_UNAVAILABLE: $tool (active Node: 26.13.1; providing Node: node@24.11.0;" "mise failure names tool and both Node versions"
+    assert_not_contains "$out" "OUTDATED: $tool" "mise failure is not an unparseable upgrade"
+    assert_not_contains "$out" "PRESENTATION_UNAVAILABLE: $tool" "mise failure has a distinct diagnostic"
+  done
+  pass "bootstrap identifies broken axi shims under the active Node"
+}
+
 test_no_mistakes_min_version() {
   local label version mode installed expect case_dir fakebin base out missing n
   missing='MISSING: no-mistakes (install: curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh)'
@@ -897,7 +918,7 @@ test_session_provider_backends_gate_own_cli_not_tmux() {
     printf '%s\n' "$backend" > "$case_dir/home/config/backend"
     # Toolchain has jq + treehouse but NOT the session CLI and NOT tmux.
     fakebin=$(make_fake_toolchain_no_tmux "$case_dir")
-    out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    out=$(PATH="$fakebin:$(fm_test_base_path_sans "$BASE_PATH" "$cli")" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
       FM_BACKEND_PASEO_BUNDLE_BIN="$case_dir/no-paseo" REX_BIN_DIR="$case_dir/no-rex-bin-dir" \
       FM_BACKEND_REX_BUNDLE_BIN="$case_dir/no-rex" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
     case "$backend" in
@@ -1923,6 +1944,7 @@ test_bootstrap_reporting
 test_treehouse_pool_report_is_read_only_and_classifies_pools
 test_treehouse_pool_report_needs_its_flag
 test_absent_tool_cases_hide_a_real_install_in_the_base_path
+test_axi_node_unavailable
 test_no_mistakes_min_version
 test_gh_axi_min_version
 test_lavish_axi_min_version

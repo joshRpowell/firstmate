@@ -18,9 +18,15 @@ Otherwise that blocked reading is the gate working, not a stuck worker, so steer
 A `forge=external` task reports `done [at=<epoch>]: review <url> uploaded for review` instead: run `bin/fm-review-check.sh <id> <review url>` rather than `bin/fm-pr-check.sh`, which arms no merge watch, then always escalate the review URL to the captain whatever the yolo setting, because firstmate can neither observe nor perform its approval or merge.
 A direct-PR worker pushes that commit to its PR branch, and a local-only worker commits it on its ship branch.
 A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the one publisher; it never pushes from its copy.
-In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
+A legacy no-mistakes implementation-only `done:` is not PR-ready; use the continuation in `stuck-crewmate-recovery` when validation has not started.
+For a PR or Gerrit change, immediately before relaying ready or requesting a merge, run `bin/fm-captain-hold.sh merge-target <task-id> <PR url>`; it verifies the live review state and selects the existing merge-call identity when one exists.
+If it refuses, investigate the current review state and relay that outcome instead of a stale ready or merge ask.
+When approval is needed, hold only the returned identity through `bin/fm-captain-hold.sh hold`, reusing its existing title if already held; never add a task-level merge hold alongside the same PR's `pr-<number>-merge` hold.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
+End the merge ask with the exact reply that authorizes it.
+On that word, record it with `answer <merge-call-id> --decision-file <file> --release` for the selected identity before `bin/fm-pr-merge.sh`, which refuses a still-held task.
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
+Tell another worker that a PR merged only after the forge confirms it: a landed `bin/fm-pr-merge.sh` result, the merge poll's notice, or `STATE: merged` from `bin/fm-pr-state.sh <url>`; a merge order or attempt is not that confirmation.
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 

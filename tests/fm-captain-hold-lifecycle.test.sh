@@ -4774,6 +4774,20 @@ SH
       fi
       assert_grep 'cannot be its own captain-call inventory entry' "$home/self.err" \
         "the alias refusal did not identify self-inventory"
+      if [ "$origin" != "$entry" ]; then
+        mkdir -p "$home/data/$origin"
+        # shellcheck disable=SC2016 # literal Markdown fence backticks
+        printf '## Captain calls\n```json\n[{"id":"unfiled-alias","title":"Keep absent","reason":"Choose?"},{"id":"%s","title":"Origin","reason":"Choose?"}]\n```\n' "$entry" \
+          > "$home/data/$origin/report.md"
+        if run_captain "$home" register-report "$origin" > "$home/report.out" 2> "$home/report.err"; then
+          fail "report registration accepted an aliased origin"
+        fi
+        assert_grep 'cannot be its own captain-call inventory entry' "$home/report.err" \
+          "report registration did not compare backend identities"
+        if tasks_in "$home" show unfiled-alias >/dev/null 2>&1; then
+          fail "aliased self-inventory mutated the backlog before refusing"
+        fi
+      fi
       printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$entry" >> "$home/state/$origin.meta"
       if run_captain "$home" verify "$origin" > "$home/verify.out" 2> "$home/verify.err"; then
         fail "verify accepted aliased self-inventory $origin/$entry"
@@ -5116,6 +5130,53 @@ EOF
   pass "an answered captain call archived to a user-configured location still satisfies the completion gate"
 }
 
+test_register_report_inventory() {
+  local home report
+  home=$(make_home report-inventory)
+  write_origin_meta "$home" report-scout
+  mkdir -p "$home/data/report-scout"
+  report="$home/data/report-scout/report.md"
+  cat > "$report" <<'EOF'
+# Findings
+Nothing requires a choice.
+## Captain calls
+```json
+[]
+```
+EOF
+  run_captain "$home" register-report report-scout >/dev/null || fail "empty report inventory refused"
+  run_captain "$home" verify report-scout >/dev/null || fail "empty report inventory did not pass gate"
+  cat > "$report" <<'EOF'
+# Findings
+## Captain calls
+```json
+[{"id":"report-choice","title":"Choose scope","reason":"Small or large?"},
+ {"id":"report-timing","title":"Choose timing","reason":"Now or later?"}]
+```
+EOF
+  run_captain "$home" register-report report-scout >/dev/null || fail "report calls not registered"
+  run_captain "$home" register-report report-scout >/dev/null || fail "report retry not idempotent"
+  run_captain "$home" verify report-scout >/dev/null || fail "report calls did not pass gate"
+  run_captain "$home" open report-choice || fail "first call not held"
+  run_captain "$home" open report-timing || fail "second call not held"
+  cat > "$report" <<'EOF'
+## Captain calls
+```json
+[{"id":"must-not-create","title":"Valid first row","reason":"Choose?"},
+ {"id":"report-scout","title":"Invalid self row","reason":"Choose?"}]
+```
+EOF
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "self inventory accepted"; fi
+  if tasks_in "$home" show must-not-create >/dev/null 2>&1; then fail "invalid inventory partially mutated backlog"; fi
+  printf '# No inventory\n' > "$report"
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "missing inventory accepted"; fi
+  printf '## Captain calls\n```json\n[]\n' > "$report"
+  if run_captain "$home" register-report report-scout >/dev/null 2>&1; then fail "unclosed inventory accepted"; fi
+  pass "report inventories attest none, register multiple calls idempotently and fail closed"
+}
+
+test_register_report_inventory
+
 test_hold_reason_round_trips_awkward_characters
 test_hold_origins_follow_backend_holds
 test_interrupted_origin_move_does_not_inherit_the_previous_answer
@@ -5184,3 +5245,34 @@ test_captain_hold_mutations_address_the_beads_backend
 test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
 test_archived_answered_hold_still_satisfies_the_gate
 test_archived_answer_in_a_user_configured_archive_satisfies_the_gate
+
+test_merge_target_reuses_one_call_and_rechecks_state() {
+  local home url target out
+  home=$(make_home merge-target)
+  url=https://github.com/example/repo/pull/923
+  cat > "$home/fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${FM_TEST_REVIEW_STATE:-OPEN}" != unreadable ] || exit 1
+printf 'state: %s\n' "${FM_TEST_REVIEW_STATE:-OPEN}"
+SH
+  chmod +x "$home/fakebin/gh-axi"
+  tasks_in "$home" add work-merge 'Work to merge' --repo sample >/dev/null || fail "could not add work"
+  target=$(run_captain "$home" merge-target work-merge "$url") || fail "open review target refused"
+  [ "$target" = work-merge ] || fail "missing merge call should select work item"
+  run_captain "$home" hold pr-923-merge --title 'Merge review' --reason "Merge $url" --repo sample >/dev/null || fail "could not create merge call"
+  target=$(run_captain "$home" merge-target work-merge "$url") || fail "existing merge call refused"
+  [ "$target" = pr-923-merge ] || fail "same review must reuse its merge card"
+  out=$(tasks_in "$home" show work-merge) || fail "work item disappeared"
+  assert_contains "$out" "held: no" "work item acquired a duplicate hold"
+  for state in MERGED CLOSED unreadable; do
+    if out=$(FM_TEST_REVIEW_STATE="$state" run_captain "$home" merge-target work-merge "$url" 2>&1); then
+      fail "$state review was relayed as ready"
+    fi
+    assert_contains "$out" 'not proven open' "refusal must explain stale or unknown state"
+  done
+  if run_captain "$home" merge-target work-merge https://github.com/other/repo/pull/923 >/dev/null 2>&1; then
+    fail "same-number hold from another repository was reused"
+  fi
+  pass "merge relay selects one card and refuses merged, closed, unknown or colliding reviews"
+}
+test_merge_target_reuses_one_call_and_rechecks_state

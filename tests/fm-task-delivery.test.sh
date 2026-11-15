@@ -411,7 +411,7 @@ STUB
     for contract in "$payload" "$home/data/$id/brief.md"; do
       assert_grep "This replaces the scout rule limiting outside-worktree writes to the report and status file." "$contract" \
         "$mode: $contract retained the scout-only write restriction"
-      assert_grep "Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$home/data/$id/\` or a temporary directory." "$contract" \
+      assert_grep "Keep project edits inside this worktree; keep proof under \`$home/data/$id/\` and scratch output, including big or sensitive copies, in the private directory \`\$FM_SCRATCH\` names, never \`/tmp\`." "$contract" \
         "$mode: $contract omitted the ship scratch-location rule"
       assert_grep "Outside the worktree, write only that task material and the status and steering-inbox records authorized below." "$contract" \
         "$mode: $contract omitted the ship outside-worktree write boundary"
@@ -493,7 +493,8 @@ test_promotion_persists_the_selected_ship_branch() {
 test_promotion_branch_command_is_shell_safe() {
   local home id prefix marker meta instructions command repo branch
   home="$TMP_ROOT/promote-branch-shell-safe/home"
-  marker="$TMP_ROOT/promote-branch-shell-safe-marker"
+  # Hidden temp-root components are not valid Git ref components.
+  marker="promote-branch-shell-safe-marker"
   id=promote-branch-safe-e3
   prefix="\$(touch\${IFS}$marker)/"
   meta="$home/state/$id.meta"
@@ -503,9 +504,10 @@ test_promotion_branch_command_is_shell_safe() {
     || fail "shell-safe promotion scout brief should scaffold"
   fill_brief_subsections "$home/data/$id/brief.md" \
     "Promote the shell-safe fixture." "Use the configured branch exactly."
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
-    --mode local-only --yolo off --branch-prefix "$prefix" >/dev/null 2>&1 \
+  (cd "$home" && FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
+    --mode local-only --yolo off --branch-prefix "$prefix") >/dev/null 2>&1 \
     || fail "a ref-format-valid metacharacter prefix should promote safely"
+  assert_absent "$home/$marker" "promotion executed the prefix command substitution"
   instructions="$home/data/$id/ship-instructions.md"
   # shellcheck disable=SC2016  # Single quotes are required: the sed expression holds literal backticks.
   command=$(sed -n 's/.*create your branch: `\(.*\)`\.$/\1/p' "$instructions")
@@ -513,7 +515,7 @@ test_promotion_branch_command_is_shell_safe() {
   repo="$TMP_ROOT/promote-branch-shell-safe-repo"
   git init -q "$repo" || fail "could not initialize shell-safety fixture repository"
   ( cd "$repo" && eval "$command" ) || fail "promotion branch-creation command did not run"
-  assert_absent "$marker" "promotion branch command executed the prefix's command substitution"
+  assert_absent "$repo/$marker" "promotion branch command executed the prefix's command substitution"
   branch=$(git -C "$repo" branch --show-current)
   [ "$branch" = "$prefix$id" ] \
     || fail "promotion branch command did not create the literal configured branch (got '$branch')"

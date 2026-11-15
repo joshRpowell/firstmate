@@ -3236,9 +3236,18 @@ fm_backend_herdr_send_text_line() {  # <target> <text>
 # 131,071 bytes (MAX_ARG_STRLEN, "Argument list too long"); a failed send
 # replays that stderr, or herdr's own, for the caller.
 fm_backend_herdr_send_literal() {  # <target> <text>
-  local err rc=0
+  local err captured rc=0
   fm_backend_herdr_target_ready "$1" || return 1
-  err=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane send-text "$FM_BACKEND_HERDR_PANE" "$2" 2>&1 >/dev/null) || rc=$?
+  # The sentinel preserves stderr's trailing newlines for evidence; the normal
+  # diagnostic keeps its existing command-substitution newline trimming.
+  captured=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane send-text "$FM_BACKEND_HERDR_PANE" "$2" 2>&1 >/dev/null
+    rc=$?; printf '\001'; exit "$rc") || rc=$?
+  captured=${captured%$'\001'}
+  err=$(printf '%s' "$captured")
+  if [ -n "${FM_HERDR_SEND_CAPTURE:-}" ]; then
+    printf '%s' "$rc" > "$FM_HERDR_SEND_CAPTURE/send-text.status" 2>/dev/null || true
+    printf '%s' "$captured" > "$FM_HERDR_SEND_CAPTURE/send-text.stderr" 2>/dev/null || true
+  fi
   [ "$rc" -eq 0 ] || [ -z "$err" ] || printf '%s\n' "$err" >&2
   return "$rc"
 }
@@ -3365,6 +3374,9 @@ fm_backend_herdr_composer_state() {  # <target> -> empty|pending|pending-unprove
   else
     printf 'unknown'
     return 0
+  fi
+  if [ -n "${FM_HERDR_SEND_PRE:-}" ]; then
+    printf '%s' "$cap" > "$FM_HERDR_SEND_PRE" 2>/dev/null || true
   fi
   verdict=$(fm_composer_classify_screen "$caps" "$cap")
   if [ "$verdict" = need-identity ]; then
@@ -3593,6 +3605,91 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
   return 1
 }
 
+# Failure evidence is private to the active home's state/send-failures directory.
+# The public submit wrapper reuses its preflight viewport as pre-screen, records
+# send-text status/stderr, and releases transient files on every return. Only
+# send-failed retains a JSON record (newest 20); a refused payload is captured
+# before Ctrl+U. All evidence I/O is best-effort and never retries delivery.
+fm_backend_herdr_send_capture_prepare() (
+  umask 077
+  local base="${FM_STATE_OVERRIDE:-${FM_HOME:?}/state}/send-failures" work
+  mkdir -p "$base" || return 1
+  chmod 700 "$base" || return 1
+  work=$(mktemp -d "$base/.attempt.XXXXXX") || return 1
+  printf 'unavailable' > "$work/pre-screen"
+  printf 'not-attempted' > "$work/send-text.status"
+  : > "$work/send-text.stderr"
+  printf '%s' "$work"
+)
+
+fm_backend_herdr_send_capture_release() {
+  [ -n "${FM_HERDR_SEND_CAPTURE:-}" ] || return 0
+  local name
+  for name in pre-screen post-screen pane.json herdr-version claude-version send-text.status send-text.stderr message record.json; do
+    rm -f -- "$FM_HERDR_SEND_CAPTURE/$name" || true
+  done
+  rmdir -- "$FM_HERDR_SEND_CAPTURE" || true
+}
+
+fm_backend_herdr_send_failure_snapshot() {
+  [ -n "${FM_HERDR_SEND_CAPTURE:-}" ] || return 0
+  [ ! -e "$FM_HERDR_SEND_CAPTURE/post-screen" ] || return 0
+  fm_backend_herdr_parse_target "$1" || return 0
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" \
+    --source visible --format ansi > "$FM_HERDR_SEND_CAPTURE/post-screen" \
+    || printf 'unavailable' > "$FM_HERDR_SEND_CAPTURE/post-screen"
+}
+
+fm_backend_herdr_send_failure_record() {
+  [ -n "${FM_HERDR_SEND_CAPTURE:-}" ] || return 0
+  local record
+  record=$(fm_backend_herdr_send_failure_write "$1" "$2" 2>/dev/null) || return 0
+  [ -z "$record" ] || echo "error: herdr send-failed; evidence: $record" >&2
+}
+
+fm_backend_herdr_send_failed() {
+  fm_backend_herdr_send_failure_record "$1" "$2" || true
+  printf 'send-failed'
+}
+
+fm_backend_herdr_send_failure_write() (
+  umask 077
+  local target=$1 text=$2 work=$FM_HERDR_SEND_CAPTURE path base file count=0
+  fm_backend_herdr_send_failure_snapshot "$target" || true
+  fm_backend_herdr_parse_target "$target" || return 1
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" \
+    > "$work/pane.json" || printf 'unavailable' > "$work/pane.json"
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json \
+    > "$work/herdr-version" || printf 'unavailable' > "$work/herdr-version"
+  # This is the sender's installed Claude CLI, not a claim about a remote
+  # process; the receiving viewport also preserves any rendered version banner.
+  claude --version > "$work/claude-version" || printf 'unavailable' > "$work/claude-version"
+  base=${work%/*}
+  path="$base/$(date +%s)-${work##*.}.json"
+  printf '%s' "$text" > "$work/message" || return 1
+  jq -n --arg target "$target" --rawfile message "$work/message" --arg captured_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --rawfile pre "$work/pre-screen" --rawfile post "$work/post-screen" \
+    --rawfile pane "$work/pane.json" --rawfile herdr "$work/herdr-version" \
+    --rawfile claude "$work/claude-version" --rawfile status "$work/send-text.status" \
+    --rawfile stderr "$work/send-text.stderr" \
+    '{schema:1, captured_at:$captured_at, target:$target, message:$message, pre_send_screen:$pre,
+      post_settle_screen:$post, pane_dimensions:($pane | fromjson? // $pane),
+      herdr_version:($herdr | fromjson? // $herdr), claude_version:$claude,
+      claude_version_source:"sender CLI; see viewport for receiving version",
+      send_text_exit_status:$status, send_text_stderr:$stderr}' > "$work/record.json" || {
+        rm -f -- "$path"
+        return 1
+      }
+  mv -- "$work/record.json" "$path" || return 1
+  # Filenames contain only epoch seconds and mktemp's random suffix. Never
+  # traverse another home's state or prune transient in-flight attempts.
+  while IFS= read -r file; do
+    count=$((count + 1))
+    [ "$count" -le 20 ] || rm -f -- "$file" || true
+  done < <(ls -1t "$base"/*.json 2>/dev/null)
+  printf '%s' "$path"
+)
+
 fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
@@ -3606,16 +3703,17 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   if [ "${identity%%$'\t'*}" = claude ]; then
     proof=1
     content=$(fm_backend_herdr_composer_content "$target") \
-      || { printf 'send-failed'; return 0; }
-    [ -z "${content//[$' \t\r\n\v\f']/}" ] || { printf 'send-failed'; return 0; }
+      || { fm_backend_herdr_send_failed "$target" "$text"; return 0; }
+    [ -z "${content//[$' \t\r\n\v\f']/}" ] || { fm_backend_herdr_send_failed "$target" "$text"; return 0; }
   fi
-  fm_backend_herdr_send_literal "$target" "$text" || { printf 'send-failed'; return 0; }
+  fm_backend_herdr_send_literal "$target" "$text" || { fm_backend_herdr_send_failed "$target" "$text"; return 0; }
   sleep "$settle"
   if [ "$proof" = 1 ]; then
     if ! content=$(fm_backend_herdr_composer_content "$target") \
       || ! fm_backend_herdr_composer_payload_shown "$text" "$content"; then
+      fm_backend_herdr_send_failure_snapshot "$target" 2>/dev/null || true
       if fm_backend_herdr_composer_clear "$target" "$text"; then
-        printf 'send-failed'
+        fm_backend_herdr_send_failed "$target" "$text"
       else
         printf 'unknown'
       fi
@@ -3638,7 +3736,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     elif [ "$enter_sent" -eq 0 ]; then
       i=$((i + 1))
       if [ "$i" -ge "$retries" ]; then
-        printf 'send-failed'
+        fm_backend_herdr_send_failed "$target" "$text"
         return 0
       fi
       sleep "$sleep_s"
@@ -3685,7 +3783,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     i=$((i + 1))
     if [ "$i" -ge "$retries" ]; then
       if [ "$enter_sent" -eq 0 ]; then
-        printf 'send-failed'
+        fm_backend_herdr_send_failed "$target" "$text"
       else
         fm_composer_queued_enter_verdict "$verdict" \
           "$(fm_backend_herdr_queued_enter_busy "$target" "$allow_rendered" "$busy_harness")"
