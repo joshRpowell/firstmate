@@ -33,7 +33,7 @@ ack_stopped_cycle() {  # <state>
   rm -f "$err"
   [ -n "$sequence" ] && [ -n "$generation" ] || return 1
   FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" \
-    --recovery-generation "$generation"
+    --recovery-generation "$generation" >/dev/null
 }
 
 # Common watcher knobs: tight poll/grace, no check or heartbeat cadence unless a
