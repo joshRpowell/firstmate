@@ -143,7 +143,7 @@ common_dir() {  # <path>
 
 slot_status() {  # <project> <slot> [root]
   local project=$1 slot=$2 root=${3:-}
-  (cd "$project" && treehouse status --json ${root:+--root "$root"} 2>/dev/null) |
+  (cd "$project" && TREEHOUSE_ROOT='' treehouse status --json ${root:+--root "$root"} 2>/dev/null) |
     jq -r --arg p "$slot" '.[] | select(.path == $p) | .status'
 }
 
