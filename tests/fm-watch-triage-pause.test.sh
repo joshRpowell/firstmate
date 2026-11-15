@@ -2012,14 +2012,14 @@ test_declared_wait_surfaces_superseding_state() {
 
 # Absent config/paused-wait-supersession the same superseding states keep main's
 # declared-wait handling: no superseded wake, nothing queued, and no crew-state
-# read beyond the one the idle declared-wait recheck already spends (none on the
-# busy paths), counted through the stub's read log.
+# read beyond the idle declared-wait recheck and the independent once-per-minute
+# validation-stall probe (the busy paths spend only the latter).
 test_superseded_wait_check_is_opt_in() {
   local c n crew_state busy reads got dir state
-  for c in "idle-gate|state: parked · source: run-step · ask-user: authority decision · run: R|no|1" \
-           "idle-terminal|state: done · source: run-step · run: R|no|1" \
-           "busy-recent|state: parked · source: run-step · ask-user: authority decision · run: R|recent|0" \
-           "busy-old|state: parked · source: run-step · ask-user: authority decision · run: R|yes|0"; do
+  for c in "idle-gate|state: parked · source: run-step · ask-user: authority decision · run: R|no|2" \
+           "idle-terminal|state: done · source: run-step · run: R|no|2" \
+           "busy-recent|state: parked · source: run-step · ask-user: authority decision · run: R|recent|1" \
+           "busy-old|state: parked · source: run-step · ask-user: authority decision · run: R|yes|1"; do
     IFS='|' read -r n crew_state busy reads <<< "$c"
     dir=$(make_superseded_pause_case "unarmed-$n" 'paused: waiting for validation run R' unarmed)
     state="$dir/state"
@@ -2038,7 +2038,8 @@ test_superseded_wait_check_is_opt_in() {
 
 # The flag scopes the check to the foreground watcher: while the away-mode flag
 # exists, a busy paused worker whose run is parked at an unreported human gate
-# gets no superseded wake and no crew-state read, exactly as with the flag absent.
+# gets no superseded wake and only the independent validation-stall probe,
+# exactly as with the flag absent.
 test_superseded_wait_check_skips_away_mode() {
   local c busy mode arm got dir out
   for c in recent:absorb yes:exit; do
@@ -2054,7 +2055,7 @@ test_superseded_wait_check_skips_away_mode() {
         || fail "busy-$busy $arm: away-mode watcher surfaced a superseded wait"
       got=0
       [ ! -f "$dir/crew-state.log" ] || got=$(wc -l < "$dir/crew-state.log" | tr -d ' ')
-      [ "$got" = 0 ] || fail "busy-$busy $arm: away-mode watcher read crew state $got times, want 0"
+      [ "$got" = 1 ] || fail "busy-$busy $arm: away-mode watcher read crew state $got times, want 1 validation probe"
       if [ "$arm" = unarmed ]; then
         out=$(cat "$dir/watch.out")
       else
@@ -2063,7 +2064,7 @@ test_superseded_wait_check_skips_away_mode() {
       fi
     done
   done
-  pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and no crew-state read"
+  pass "with the away-mode flag present an armed busy paused worker at a human gate behaves exactly as with the flag absent: no superseded wake and only the independent validation probe"
 }
 
 test_paused_validation_no_progress_bound() {
