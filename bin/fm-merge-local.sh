@@ -3,15 +3,17 @@
 # project's default branch to local_done_head= in state/<task-id>.meta,
 # recorded when the done report was accepted by bin/fm-dod-lib.sh. Missing or
 # malformed heads refuse. Legacy tasks with no head must report readiness again
-# before approval. The recorded ship branch must still point at that exact commit.
+# before approval. A revised ship head may land under a recorded captain release
+# for this same task (or its recorded yolo=on posture), only as a fast-forward.
+# The landed head replaces local_done_head under the task metadata lock.
 #
 # This is firstmate's merge gate-action (the captain's merge authority applied
 # locally instead of via a GitHub PR). It is the one sanctioned exception to hard
 # rule #1 "never run state-changing git in projects/", and it is narrow: it only
 # runs for mode=local-only tasks, only after the captain approves (or yolo=on
 # auto-approves), and only as a clean fast-forward. A diverged branch needs a
-# rebase and a new task/approval record under bin/fm-dod-lib.sh's head-latching
-# contract before landing. See AGENTS.md prime directives,
+# rebase before landing. Readiness remains latched by bin/fm-dod-lib.sh; only
+# this approval-gated landing can replace the recorded head. See AGENTS.md prime directives,
 # project management, and task lifecycle.
 # The task's existing per-task control lock serializes the captain-hold check
 # through that fast-forward. A still-held or unreadable row refuses before the
@@ -73,7 +75,9 @@ MERGE_EXPECTED_HEAD=$(fm_dod_local_done_head "$META") || {
 MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
 MERGE_PROJECT_LOCK=
+MERGE_META_TMP=
 merge_control_cleanup() {
+  [ -z "$MERGE_META_TMP" ] || rm -f -- "$MERGE_META_TMP"
   [ -z "$MERGE_PROJECT_LOCK" ] || fm_lock_release "$MERGE_PROJECT_LOCK" || true
   [ -z "$MERGE_META_LOCK" ] || fm_lock_release "$MERGE_META_LOCK" || true
   [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -135,7 +139,9 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 fm_lock_acquire_wait "$MERGE_PROJECT_LOCK"
-local_head_matches || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
+MERGE_HEAD=$(git -C "$PROJ" rev-parse --verify "refs/heads/$BRANCH^{commit}") || exit 1
+MERGE_REVISED=0
+[ "$MERGE_HEAD" = "$MERGE_EXPECTED_HEAD" ] || MERGE_REVISED=1
 
 DEFAULT=$(default_branch) || { echo "error: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master" >&2; exit 1; }
 
@@ -170,9 +176,22 @@ case "$hold_status" in
     exit 1
     ;;
 esac
+if [ "$MERGE_REVISED" = 1 ]; then
+  if [ "$(fm_dod_meta_value "$META" yolo)" != on ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-captain-hold.sh" released "$ID" || {
+        echo "error: revised head requires a recorded approval for task $ID; refusing" >&2
+        exit 1
+      }
+  fi
+  MERGE_META_TMP=$(mktemp "$STATE/.local-landing-$ID.XXXXXX")
+  awk -v head="$MERGE_HEAD" '/^local_done_head=/ { print "local_done_head=" head; next } { print }' \
+    "$META" > "$MERGE_META_TMP"
+  chmod --reference="$META" "$MERGE_META_TMP" 2>/dev/null || chmod 600 "$MERGE_META_TMP"
+fi
 # Recheck after the approval read. Git's ref transaction below verifies and
 # locks the worker head together with the default-branch update.
-if [ "$(fm_dod_local_done_head "$META")" != "$MERGE_HEAD" ] || ! local_head_matches; then
+if [ "$(fm_dod_local_done_head "$META")" != "$MERGE_EXPECTED_HEAD" ] || ! local_head_matches; then
   echo "error: local done head or branch changed during approval check; refusing" >&2
   exit 1
 fi
@@ -194,6 +213,13 @@ if [ "$merge_status" -ne 0 ]; then
     echo "error: local merge refused and checkout restoration failed in $PROJ" >&2
     exit 1
   }
+fi
+if [ "$merge_status" -eq 0 ] && [ "$MERGE_REVISED" = 1 ]; then
+  mv -f -- "$MERGE_META_TMP" "$META" || {
+    echo "error: landed $MERGE_HEAD but could not record the landed head for task $ID" >&2
+    exit 1
+  }
+  MERGE_META_TMP=
 fi
 fm_lock_release "$MERGE_META_LOCK" || true
 MERGE_META_LOCK=

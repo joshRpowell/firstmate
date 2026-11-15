@@ -24,6 +24,7 @@
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--if-unanswered <text>] [--deadline YYYY-MM-DD|YYYY-MM-DDTHH:MMZ|none]
 #   fm-captain-hold.sh merge-target <task-id> <pr-url>
+#   fm-captain-hold.sh released <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -2619,6 +2620,21 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   exit 2
 }
 
+# A task-specific recorded captain release, rather than mere absence of a hold.
+# Used by local landing to carry that task's approval across a revised head.
+# Exit 0 proves release, 1 means no release, 2 means unreadable.
+command_released() {  # <task-id>
+  local id=${1:-} rc=0 body
+  [ "$#" -eq 1 ] || return 2
+  command_open "$id" --distinguish-absent || rc=$?
+  case "$rc" in 1) ;; 0|3) return 1 ;; *) return 2 ;; esac
+  task_show "$id" || return 2
+  body=$(show_field "$TASK_SHOW_OUTPUT" body)
+  body_has_resolution_record "$body" || return 1
+  [ "$(recorded_resolution_mode "$body")" = released ] || return 1
+  case "$body" in *"Captain decision:"*) return 0 ;; *) return 1 ;; esac
+}
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   merge-target) shift; command_merge_target "$@" ;;
@@ -2632,6 +2648,7 @@ case "${1:-}" in
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;
+  released) shift; command_released "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;

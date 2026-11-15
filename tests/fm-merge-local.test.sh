@@ -66,6 +66,70 @@ test_branch_advance_does_not_change_approval() {
   pass 'branch advance refuses, and restoring the reported X lands exactly X'
 }
 
+release_task() {  # [task-id]
+  local id=${1:-local-task}
+  fm_test_tasks_toml "$HOME_DIR/.tasks.toml"
+  [ -f "$HOME_DIR/data/backlog.md" ] || printf '## In flight\n\n## Queued\n\n## Done\n' > "$HOME_DIR/data/backlog.md"
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-captain-hold.sh" hold "$id" \
+    --title 'Land the local fix' --repo sample --reason 'Approve local landing' >/dev/null || return 1
+  printf 'Approved for this task.\n' > "$CASE/decision.txt"
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-captain-hold.sh" answer "$id" \
+    --decision-file "$CASE/decision.txt" --release >/dev/null
+}
+
+test_revised_head_uses_same_task_approval() {
+  local y
+  make_case revised-approved
+  record_done || fail 'revised fixture done was not accepted'
+  release_task || fail 'could not record task approval'
+  # Reproduce a rewritten sibling after main advanced: X is no longer an
+  # ancestor, but the replacement branch still fast-forwards current main.
+  git -C "$PROJ" commit -q --allow-empty -m sibling
+  git -C "$WT" rebase main >/dev/null 2>&1 || fail 'fixture rebase failed'
+  y=$(git -C "$WT" rev-parse HEAD)
+  [ "$y" != "$X" ] || fail 'fixture did not revise the head'
+  land >/dev/null || fail 'same-task approved revision did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$y" ] || fail 'revised head did not land'
+  [ "$(fm_dod_local_done_head "$META")" = "$y" ] || fail 'landed head was not recorded'
+  [ -z "$(git -C "$PROJ" status --porcelain)" ] || fail 'revision dirtied main'
+  land >/dev/null || fail 'repeated landing was not idempotent'
+  pass 'a task-approved revised head fast-forwards main and updates the durable head'
+}
+
+test_revised_head_refuses_other_task_or_held_approval() {
+  local mode
+  for mode in other-task reheld diverged; do
+    make_case "revised-$mode"
+    record_done || fail 'revised refusal fixture not accepted'
+    if [ "$mode" = other-task ]; then
+      release_task other-task || fail 'could not approve other task'
+    else
+      release_task || fail 'could not approve task'
+    fi
+    git -C "$WT" commit -q --allow-empty -m revision
+    if [ "$mode" = reheld ]; then
+      FM_HOME="$HOME_DIR" "$ROOT/bin/fm-captain-hold.sh" hold local-task \
+        --title 'Land the local fix' --repo sample --reason 'Review revised scope' >/dev/null || fail 'rehold failed'
+    elif [ "$mode" = diverged ]; then
+      git -C "$PROJ" commit -q --allow-empty -m sibling
+      BASE=$(git -C "$PROJ" rev-parse HEAD)
+    fi
+    assert_refused
+    [ "$(fm_dod_local_done_head "$META")" = "$X" ] || fail 'refusal changed recorded head'
+  done
+  pass 'another task approval, renewed hold, and non-fast-forward revisions refuse'
+}
+
+test_yolo_revision_records_landed_head() {
+  make_case revised-yolo
+  record_done || fail 'yolo readiness not accepted'
+  printf 'yolo=on\n' >> "$META"
+  git -C "$WT" commit -q --allow-empty -m revision
+  land >/dev/null || fail 'yolo task revision refused'
+  [ "$(fm_dod_local_done_head "$META")" = "$(git -C "$WT" rev-parse HEAD)" ] || fail 'yolo head not recorded'
+  pass 'recorded task yolo posture also authorizes a fast-forward revision'
+}
+
 test_missing_and_malformed_head_refuse() {
   local value
   for value in missing empty abbreviated expression duplicate; do
@@ -308,7 +372,8 @@ SH
   pass 'two approved tasks with the same tree cannot roll back a successful landing'
 }
 
-fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+fm_test_run test_revised_head_uses_same_task_approval test_revised_head_refuses_other_task_or_held_approval \
+  test_yolo_revision_records_landed_head test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks
