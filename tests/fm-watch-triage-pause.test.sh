@@ -2108,6 +2108,39 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 
+test_external_validation_hold_suspends_stall_timer() {
+  local spec name declaration line d state key marker probe old terminal
+  key=$(watch_window_key test:fm-superseded)
+  for spec in \
+    'maintainer-declaration|paused: waiting for a maintainer to approve CI on validation run R|state: working · source: run-step · ci running · run: R' \
+    'maintainer-run|paused: waiting for validation run R|state: parked · source: run-step · waiting for maintainer approval of CI · run: R' \
+    'external-run|paused: waiting for validation run R|state: working · source: run-step · externally held by upstream · run: R'
+  do
+    IFS='|' read -r name declaration line <<< "$spec"
+    d=$(make_superseded_pause_case "$name" "$declaration" unarmed)
+    state="$d/state"; marker="$state/.validation-progress-$key"; probe="$state/.validation-probe-$key"
+    # A prior active episode must not carry its elapsed time into the hold.
+    printf '1 stale-signature\n' > "$marker"
+    : > "$state/.validation-stalled-$key"
+    superseded_pause_round "$d" "$line" absorb || fail "$name external hold alarmed"
+    [ ! -e "$marker" ] || fail "$name retained the stall timer"
+    [ ! -e "$state/.validation-stalled-$key" ] || fail "$name retained the stall episode"
+    set_mtime "$(( $(date +%s) - 86401 ))" "$probe"
+    superseded_pause_round "$d" "$line" absorb || fail "$name external hold alarmed after a day"
+    [ ! -s "$state/.wake-queue" ] || fail "$name queued a stall wake"
+    # A terminal verdict overrides even a still-external declaration.
+    terminal='state: failed · source: run-step · run failed · run: R'
+    set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+    superseded_pause_round "$d" "$terminal" absorb || fail "$name terminal observation failed"
+    old=$(cat "$marker")
+    printf '%s %s\n' "$(( $(date +%s) - 1801 ))" "${old#* }" > "$marker"
+    set_mtime "$(( $(date +%s) - 61 ))" "$probe"
+    superseded_pause_round "$d" "$terminal" exit || fail "$name terminal run stayed hidden by old hold"
+    grep -F 'paused on validation with no run progress' "$d/watch.out" >/dev/null || fail "$name missing terminal inspection"
+  done
+  pass 'explicit external holds suspend stall alerts until the run advances or reaches a terminal verdict'
+}
+
 fm_test_run \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
@@ -2117,6 +2150,7 @@ fm_test_run \
   test_superseded_wait_check_is_opt_in \
   test_superseded_wait_check_skips_away_mode \
   test_paused_validation_no_progress_bound \
+  test_external_validation_hold_suspends_stall_timer \
   test_exited_declared_pause_is_bounded_but_live_gate_surfaces \
   test_own_work_wait_keeps_first_alert_then_long_cadence \
   test_absorbed_replacement_wait_does_not_inherit_the_old_throttle \

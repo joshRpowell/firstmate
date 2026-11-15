@@ -2525,7 +2525,9 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # wording; a caller that reached the bounded cadence off pause tracking alone, with
 # no declaring verb left on the log, keeps the external-wait wording it always had.
 # Inspect declared validation waits after 30 minutes without observed native
-# activity or a changed run verdict. Probe once per minute across all backends.
+# activity or a changed run verdict. Explicit maintainer-approval/external holds
+# on a nonterminal run suspend this timer; ordinary CI waits do not.
+# Probe once per minute across all backends.
 paused_validation_stalled() {  # <window> <task>
   local win=$1 task=$2 last key probe marker line previous now since signature
   last=$(status_declared_wait_line "$STATE/$task.status")
@@ -2541,6 +2543,19 @@ paused_validation_stalled() {  # <window> <task>
     'state: working · source: run-step · '*|'state: parked · source: run-step · '*|\
     'state: failed · source: run-step · '*|'state: done · source: run-step · '*) ;;
     *) return 1 ;;
+  esac
+  # A quiet run can be healthy while an outside party owns its next action.
+  # Accept only explicit external ownership from the declaration or current
+  # run detail; terminal verdicts must still surface even under an old hold.
+  case "$line" in
+    'state: working · '*|'state: parked · '*)
+      case "$(printf '%s\n%s' "$last" "$line" | tr '[:upper:]' '[:lower:]')" in
+        *waiting*maintainer*approv*|*externally\ held*|*external\ hold*)
+          rm -f -- "$marker" "$STATE/.validation-stalled-$key"
+          return 1
+          ;;
+      esac
+      ;;
   esac
   now=$(date +%s)
   signature=$(printf '%s\n%s' "$last" "$line" | cksum)

@@ -1281,6 +1281,33 @@ EOF
   pass "ci-monitoring run with checks already green surfaces done"
 }
 
+test_ci_maintainer_hold_reaches_crew_state() {
+  reset_fakes
+  local d out
+  d=$(new_case ci-maintainer-hold)
+  make_repo_on_branch "$d/wt" fm/feat-cihold
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-cihold.meta" "window=fm:fm-feat-cihold" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-cihold)"
+  # A stale green crew report must not override the newer native hold.
+  printf 'done: PR https://github.com/o/r/pull/1 checks green\n' > "$d/state/feat-cihold.status"
+  FM_FAKE_CI_LOGS=$(printf '%s\n' 'all CI checks passed - still monitoring until merged or closed' \
+    'CI workflows are held awaiting maintainer approval - no jobs have run, waiting...')
+  out=$(run_crew_state "$d" feat-cihold)
+  assert_contains "$out" 'state: working' 'held CI remains nonterminal'
+  assert_contains "$out" 'externally held: waiting for maintainer approval of CI' 'native hold reaches watcher'
+  FM_FAKE_CI_LOGS="$FM_FAKE_CI_LOGS
+CI checks running, waiting for results..."
+  out=$(run_crew_state "$d" feat-cihold)
+  assert_not_contains "$out" 'externally held' 'later running marker clears hold'
+  assert_contains "$out" 'state: working' 'ordinary running CI is still active'
+  FM_FAKE_CI_LOGS="$FM_FAKE_CI_LOGS
+all CI checks passed - still monitoring until merged or closed"
+  out=$(run_crew_state "$d" feat-cihold)
+  assert_contains "$out" 'state: done' 'later green marker supersedes hold'
+  pass 'native maintainer hold reaches crew-state and later running/green markers clear it'
+}
+
 test_top_level_ci_checks_green_surfaces_done() {
   reset_fakes
   local d; d=$(new_case top-level-ci-green)
@@ -6801,6 +6828,7 @@ test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
 test_ci_ready_done_log_beats_monitoring_run
 test_ci_monitoring_checks_green_surfaces_done
+test_ci_maintainer_hold_reaches_crew_state
 test_top_level_ci_checks_green_surfaces_done
 test_ci_monitoring_no_checks_stays_working
 test_ci_no_checks_status_log_override_stays_working
