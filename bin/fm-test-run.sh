@@ -2,6 +2,9 @@
 # fm-test-run.sh - single owner of Firstmate's behavior-test runner, lane
 # composition for portable CI shards, local --jobs for proven-concurrent work,
 # timing markers, and the complete-regression coverage guard.
+# Before executing lint suites, reuse PATH actionlint at the lint pin or install
+# that verified build with fm-install-actionlint.sh into this run's temporary
+# tools directory. Inspection modes never install tools.
 #
 # Selection modes (exactly one of: --all, --family, --changed, --lane,
 # --proven-isolated, or script paths):
@@ -2579,6 +2582,22 @@ cleanup_run() {
 }
 
 trap cleanup_run EXIT
+
+# Resolve once before concurrent scripts start; fixture PATH changes inside a
+# suite stay local to that suite. Use the canonical pin and verified installer.
+for s in "${SCRIPTS[@]}"; do
+  case "$s" in
+    tests/fm-lint.test.sh|tests/fm-lint-workflows.test.sh)
+      required_actionlint=$("$ROOT/bin/fm-lint-workflows.sh" --required-version)
+      available_actionlint=$(actionlint -version 2>/dev/null | head -1) || available_actionlint=
+      if [ "$available_actionlint" != "$required_actionlint" ]; then
+        bash "$ROOT/bin/fm-install-actionlint.sh" "$RUN_TMP/tools" || die "could not provision pinned actionlint"
+        export PATH="$RUN_TMP/tools:$PATH"
+      fi
+      break
+      ;;
+  esac
+done
 
 RUN_ID="fm-test-run-${RUN_STARTED_MS}-$$"
 TOTAL=0

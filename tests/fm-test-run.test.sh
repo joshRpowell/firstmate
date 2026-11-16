@@ -15,6 +15,53 @@ RUNNER="$ROOT/bin/fm-test-run.sh"
 assert_present "$RUNNER" "bin/fm-test-run.sh is missing"
 [ -x "$RUNNER" ] || fail "bin/fm-test-run.sh must be executable"
 
+# A minimal executable tool contract for runner fixtures, with no network.
+install_actionlint_fixture() {
+  local repo=$1
+  cat > "$repo/bin/fm-lint-workflows.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'test-pin\n'
+SH
+  cat > "$repo/bin/fm-install-actionlint.sh" <<'SH'
+#!/usr/bin/env bash
+mkdir -p "$1"
+cat > "$1/actionlint" <<'TOOL'
+#!/usr/bin/env bash
+printf 'test-pin\n'
+TOOL
+chmod +x "$1/actionlint"
+[ -z "${ACTIONLINT_INSTALL_LOG:-}" ] || printf 'installed\n' >> "$ACTIONLINT_INSTALL_LOG"
+SH
+  chmod +x "$repo/bin/fm-lint-workflows.sh" "$repo/bin/fm-install-actionlint.sh"
+}
+
+test_lint_tools_are_provisioned_for_execution_only() {
+  local tmp repo out
+  tmp=$(fm_test_tmproot fm-test-run-tools)
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests" "$tmp/fakebin"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  install_actionlint_fixture "$repo"
+  printf '#!/usr/bin/env bash\nprintf "wrong-pin\\n"\n' > "$tmp/fakebin/actionlint"
+  chmod +x "$tmp/fakebin/actionlint"
+  cat > "$repo/tests/fm-lint-workflows.test.sh" <<'SH'
+#!/usr/bin/env bash
+[ "$(actionlint -version)" = test-pin ] || exit 1
+printf 'ok - pinned actionlint reached the test child\n'
+SH
+  out=$(PATH="$tmp/fakebin:$PATH" ACTIONLINT_INSTALL_LOG="$tmp/installs"     "$repo/bin/fm-test-run.sh" --list tests/fm-lint-workflows.test.sh) || fail "list failed"
+  [ ! -e "$tmp/installs" ] || fail "inspection installed a tool"
+  out=$(PATH="$tmp/fakebin:$PATH" ACTIONLINT_INSTALL_LOG="$tmp/installs"     "$repo/bin/fm-test-run.sh" tests/fm-lint-workflows.test.sh) || fail "provision failed: $out"
+  assert_contains "$out" 'pinned actionlint reached the test child' 'runner tool PATH'
+  [ "$(cat "$tmp/installs")" = installed ] || fail "expected one pinned install"
+  # Reuse an already matching tool without downloading again.
+  printf '#!/usr/bin/env bash\nprintf "test-pin\\n"\n' > "$tmp/fakebin/actionlint"
+  out=$(PATH="$tmp/fakebin:$PATH" ACTIONLINT_INSTALL_LOG="$tmp/installs"     "$repo/bin/fm-test-run.sh" tests/fm-lint-workflows.test.sh) || fail "reuse failed: $out"
+  [ "$(cat "$tmp/installs")" = installed ] || fail "matching tool was reinstalled"
+  pass "lint execution provisions the canonical actionlint pin and reuses a matching PATH tool"
+}
+
 test_list_all_exact_suite_coverage() {
   local listed expected missing extra f
   listed=$("$RUNNER" --list --all | LC_ALL=C sort)
@@ -1726,6 +1773,7 @@ test_jobs_parallel_scheduler_and_failure_propagation() {
   mkdir -p "$repo/bin" "$repo/tests" "$evidence" "$fake_bin"
   cp "$RUNNER" "$runner"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  install_actionlint_fixture "$repo"
   cat >"$fake_bin/stat" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = "-c" ] && [ "$2" = "%a" ]; then
@@ -1922,6 +1970,7 @@ assert len(doc["scripts"])==3
   pass "aggregate-json merges lane timing artifacts"
 }
 
+test_lint_tools_are_provisioned_for_execution_only
 test_list_all_exact_suite_coverage
 test_family_selection
 test_single_script_selection
