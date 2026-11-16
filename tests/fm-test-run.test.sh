@@ -83,6 +83,20 @@ test_list_all_exact_suite_coverage() {
   pass "exact suite coverage: --all lists every tests/*.test.sh once"
 }
 
+test_all_live_herdr_exclusions() {
+  local name grouped excluded
+  grouped=$("$RUNNER" --list --family real-herdr-gated)
+  excluded=$("$RUNNER" --list --all --exclude-family real-herdr-gated)
+  for name in fm-afk-pi-herdr-return-e2e fm-herdr-pi-stale-registration-live-e2e \
+    fm-herdr-projected-cd-live-e2e fm-herdr-submit-confirm-live-e2e; do
+    assert_contains "$grouped" "tests/$name.test.sh" "live Herdr test missing from gated family"
+    if printf '%s\n' "$excluded" | grep -Fxq "tests/$name.test.sh"; then
+      fail "excluded live Herdr test remained selected: $name"
+    fi
+  done
+  pass "all four live Herdr regressions belong to the excluded gated family"
+}
+
 test_family_selection() {
   local listed line
   listed=$("$RUNNER" --list --family pure-contract-unit)
@@ -1972,6 +1986,7 @@ assert len(doc["scripts"])==3
 
 test_lint_tools_are_provisioned_for_execution_only
 test_list_all_exact_suite_coverage
+test_all_live_herdr_exclusions
 test_family_selection
 test_single_script_selection
 test_changed_file_selection_is_conservative
