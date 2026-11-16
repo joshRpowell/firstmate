@@ -4680,6 +4680,16 @@ EOF
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
       if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ]; then
+        # Probe only a new stale hash or an existing wedge episode, preserving
+        # the stale path's bounded reads. Status delivery still wakes separately.
+        if { [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ] || [ -e "$ssf" ] \
+            || [ -e "$STATE/.wedge-permanent-$key" ]; } \
+          && crew_finished_awaiting_captain "$task" "$STATE" "$FM_HOME"; then
+          wedge_episode_end "$key" || exit 1
+          clear_pause_tracking "$key"
+          printf '%s' "$h" > "$sf"
+          continue
+        fi
         # The pane is idle/stale at hash $h. Triage decides whether this wakes
         # firstmate. Detection itself is unchanged from above.
         if [ "$kind" = secondmate ]; then

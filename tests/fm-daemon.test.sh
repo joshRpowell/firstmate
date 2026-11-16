@@ -4151,3 +4151,43 @@ test_dialog_name_survives_away_self_handle
 test_seen_terminal_dialog_stale_clears_like_a_plain_stale
 test_dialog_name_joins_unseen_status_escalation
 test_dialog_name_after_demand_deep_inspection_still_escalates
+
+
+test_finished_landing_wait_never_escalates() {
+  local dir state task win key verb out
+  dir=$(make_supercase finished-landing); state="$dir/state"
+  task=landing; win=sess:fm-landing; key=landing
+  fm_write_meta "$state/$task.meta" "window=$win" "backend=tmux"
+  for verb in 'done' ready; do
+    printf '%s [at=100]: awaiting captain merge approval\n' "$verb" > "$state/$task.status"
+    seen_through "$state" "$task"
+    out=$(FM_HOME="$dir" classify_stale "$win" "$state")
+    case "$out" in self\|*) ;; *) fail "finished wait escalated: $out" ;; esac
+    echo 100 > "$state/.subsuper-stale-$key"
+    echo 100 > "$state/.subsuper-paused-$key"
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999999 \
+      handle_wake "stale: $win (possible wedge, demand-deep-inspection: old timer)" "$state"
+    [ ! -e "$state/.subsuper-stale-$key" ] || fail 'finished stale marker survived'
+    [ ! -e "$state/.subsuper-paused-$key" ] || fail 'finished pause marker survived'
+    [ ! -s "$state/.subsuper-escalations" ] || fail 'finished wait was buffered for escalation'
+    echo 100 > "$state/.subsuper-stale-$key"
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_ESCALATE_BATCH_SECS=999999 housekeeping "$state"
+    [ ! -e "$state/.subsuper-stale-$key" ] || fail 'housekeeping kept finished marker'
+    [ ! -s "$state/.subsuper-escalations" ] || fail 'housekeeping escalated finished wait'
+  done
+  for verb in working blocked failed; do
+    printf '%s: awaiting captain merge approval\n' "$verb" >> "$state/$task.status"
+    if crew_finished_awaiting_captain "$task" "$state" "$dir"; then
+      fail "a newer $verb event was suppressed"
+    fi
+    out=$(FM_HOME="$dir" classify_stale "$win" "$state")
+    case "$verb:$out" in blocked:escalate\|*|failed:escalate\|*) ;; working:*) ;; *) fail "lost $verb alarm: $out" ;; esac
+  done
+  printf 'done: waiting for CI approval\n' > "$state/$task.status"
+  if crew_finished_awaiting_captain "$task" "$state" "$dir"; then
+    fail 'non-captain wait was suppressed'
+  fi
+  pass 'finished landing waits never stale-escalate; subsequent work and blockers retain alerts'
+}
+
+test_finished_landing_wait_never_escalates

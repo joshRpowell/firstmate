@@ -440,6 +440,10 @@ classify_signal() {  # <reason-after-colon> <state>
 classify_stale() {  # <window> <state> [<span-record> <span-status>]
   local win=$1 state=$2 record=${3-} rc=${4-} task last declared event rest
   task=$(window_to_task "$win" "$state")
+  if crew_finished_awaiting_captain "$task" "$state" "$FM_HOME"; then
+    printf 'self|finished worker awaiting captain landing decision'
+    return
+  fi
   if [ -z "$rc" ]; then
     reconcile_overdue_pause "$state" "$task" || true
     record=$(status_span_first_actionable_record "$state/$task.status" \
@@ -1461,6 +1465,10 @@ housekeeping() {  # <state>
       stale_marker_remove_key "$key" "$state"; continue
     fi
     task=$(window_to_task "$win" "$state")
+    if crew_finished_awaiting_captain "$task" "$state" "$FM_HOME"; then
+      clear_pause_tracking "$win" "$state"
+      continue
+    fi
     last=$(status_declared_wait_line "$state/$task.status")
     if [ -n "$last" ] && status_is_paused_or_captain_held "$last"; then
       reconcile_pause_tracking "$win" "$state" "$last"
@@ -1517,6 +1525,10 @@ housekeeping() {  # <state>
       rm -f "$marker"; continue
     fi
     task=$(window_to_task "$win" "$state")
+    if crew_finished_awaiting_captain "$task" "$state" "$FM_HOME"; then
+      clear_pause_tracking "$win" "$state"
+      continue
+    fi
     if fm_pause_ceiling_enabled; then
       if [ "$(uname)" = Darwin ]; then
         pause_identity=$(/usr/bin/stat -f '%d %i' "$state/$task.status" 2>/dev/null) || continue
@@ -1866,6 +1878,11 @@ handle_wake() {  # <reason> <state>
               case "$arg" in *" ("*) stale_detail="${arg#*" ("}"; arg="${arg%% \(*}" ;; esac
               dialog_name=$(stale_dialog_name "$stale_detail") || dialog_name=''
               task=$(window_to_task "$arg" "$state")
+              if crew_finished_awaiting_captain "$task" "$state" "$FM_HOME"; then
+                clear_pause_tracking "$arg" "$state"
+                rm -f "$capture"
+                return 0
+              fi
               if [ -n "$task" ]; then
                 reconcile_overdue_pause "$state" "$task" || true
                 span_record=$(status_span_first_actionable_record "$state/$task.status" \

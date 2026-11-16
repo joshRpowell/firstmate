@@ -320,6 +320,29 @@ test_wedge_threshold_defers_to_a_backlog_captain_hold() {
   pass "a backlog captain hold bounds the wedge ladder like a captain-held line, and stays silent while the captain is away"
 }
 
+test_finished_captain_holds_never_stale_alert() {
+  local dir state key window mode verb
+  command -v tasks-axi >/dev/null 2>&1 || { echo 'skip: tasks-axi not found'; return 0; }
+  window=test:fm-wedge; key=$(watch_window_key "$window")
+  for verb in 'done' ready; do
+    for mode in attended away; do
+      dir=$(backlog_hold_wedge_fixture "finished-$verb-$mode" 90000 90000 "$verb: ready in branch fm/wedge") \
+        || fail 'could not build finished hold fixture'
+      state="$dir/state"
+      [ "$mode" != away ] || write_away_record "$state"
+      # A new pane hash used to produce a first-sight alarm even under a hold.
+      printf 'new idle pane' > "$dir/pane.txt"
+      FM_HOME="$dir" FM_DATA_OVERRIDE="$dir/data" FM_TEST_PAUSE_RESURFACE=1 \
+        wedge_threshold_round "$state" "$dir/fakebin" "$dir/watch.out" "$dir/pane.txt" \
+        "$window" 'state: idle' absorb || fail "finished hold woke: $(cat "$dir/watch.out")"
+      [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] || fail 'finished hold queued a stale wake'
+      [ ! -e "$state/.stale-since-$key" ] || fail 'finished hold retained wedge timer'
+      [ ! -e "$state/.wedge-escalations-$key" ] || fail 'finished hold retained escalation count'
+    done
+  done
+  pass 'done and ready deliveries held for the captain stay silent in both postures'
+}
+
 # --- the wedge threshold reads the crew's own parked-gate state --------------
 # Upstream kunchenguid/firstmate#3055: a lane parked at a validation gate that is
 # waiting on a HUMAN is correctly quiet, but nothing in the status LINE says so -
@@ -974,6 +997,7 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
 fi
 
 fm_test_run \
+  test_finished_captain_holds_never_stale_alert \
   test_wedge_threshold_defers_to_a_declared_wait_under_a_working_verdict \
   test_wedge_threshold_keeps_a_wait_past_a_default_key_answer \
   test_wedge_threshold_recheck_names_the_captain_for_a_held_lane \

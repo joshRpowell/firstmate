@@ -3046,6 +3046,26 @@ signal_crew_provably_working() {  # <file> ...
   return 0
 }
 
+# A finished direct report awaiting a captain-owned landing decision is idle by
+# design. Require its newest worker event to be done/ready AND positive wait
+# evidence: a verified transfer, the hold owner's open predicate, or an explicit
+# landing/merge approval wait in that event. Working, blocked and failed events
+# never qualify, even if an older delivery or backlog hold remains.
+# This predicate only bounds stale handling; delivery/status wakes still surface.
+crew_finished_awaiting_captain() {  # <task> <state> <home>
+  local task=$1 state=$2 home=$3 line verb lower
+  [ -n "$task" ] || return 1
+  line=$(last_crew_status_line "$state/$task.status")
+  verb=$(status_line_verb "$line")
+  case "$verb" in done|ready) ;; *) return 1 ;; esac
+  status_is_captain_held "$(last_status_line "$state/$task.status")" && return 0
+  lower=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
+  if [[ "$lower" =~ (waiting|awaiting|pending).*(captain.*(landing|merge|approval|word)|(landing|merge).*(captain|word)) ]]; then
+    return 0
+  fi
+  FM_HOME="$home" "$_FM_CLASSIFY_LIB_DIR/fm-captain-hold.sh" open "$task" >/dev/null 2>&1
+}
+
 # 0 (terminal/actionable) if a stale window's latest recognized status event is
 # captain-relevant; 1 otherwise, including the no-status case. A 1 only means
 # "non-terminal"; the always-on watcher then applies crew_is_provably_working,
