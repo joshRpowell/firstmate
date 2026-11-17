@@ -661,7 +661,7 @@ inbox_steer_check() {  # <window> <task>
       fm_task_inbox_clear_busy "$STATE" "$task" || return 1
       return 0
     fi
-    if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
+    if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec" "$tail40"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
     elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then

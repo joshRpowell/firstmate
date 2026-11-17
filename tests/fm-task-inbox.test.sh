@@ -922,6 +922,33 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+# Changing tails must break an existing streak, not merely pause its budget.
+# Each check starts a new watcher process, including after output freezes.
+test_watcher_busy_output_resets_budget() {
+  local dir check
+  dir=$(busy_case busy-output)
+  busy_steer_check "$dir" "$dir/busy.capture" 3
+  busy_steer_check "$dir" "$dir/busy.capture" 3
+  [ ! -s "$dir/state/.wake-queue" ] || fail "frozen pane escalated before its budget"
+  for check in 1 2 3 4 5; do
+    printf 'progress %s\nBUSYTOKEN active\n' "$check" > "$dir/busy.capture"
+    busy_steer_check "$dir" "$dir/busy.capture" 3
+    [ ! -s "$dir/state/.wake-queue" ] || fail "changing busy output escalated on check $check"
+  done
+  for check in 1 2; do
+    busy_steer_check "$dir" "$dir/busy.capture" 3
+    [ ! -s "$dir/state/.wake-queue" ] || fail "output change did not reset the frozen-pane budget"
+  done
+  busy_steer_check "$dir" "$dir/busy.capture" 3
+  grep -q 'stuck-busy after 3 consecutive' "$dir/state/.wake-queue" \
+    || fail "pane that stopped producing output never escalated at the budget"
+  busy_steer_check "$dir" "$dir/busy.capture" 3
+  [ "$(wc -l < "$dir/state/.wake-queue" | tr -d ' ')" = 1 ] || fail "frozen-pane escalation repeated"
+  [ ! -s "$dir/send.log" ] || fail "busy output checks typed into the pane"
+  [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy output checks lost the steer"
+  pass "watcher: changing busy output resets the budget across restarts; frozen output still escalates once"
+}
+
 test_watcher_busy_budget_resets_on_ring_and_ack() {
   local dir rec
   dir=$(busy_case busy-reset)
@@ -1393,6 +1420,7 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_busy_output_resets_budget
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_bookkeeping_failure_surfaces
 test_watcher_successor_busy_reset_failure_surfaces idle
