@@ -483,6 +483,53 @@ test_parent_activity_evidence_is_bounded_and_disclosed() {
   pass "parent activity evidence is bounded and disclosed"
 }
 
+test_large_secondmate_parent_evidence_survives_snapshot() {
+  local home mate fakebin canonical source
+  home=$(make_home large-parent-evidence)
+  mate="$TMP_ROOT/large-parent-evidence-home"
+  make_valid_secondmate_home mate "$mate"
+  append_secondmate_registry "$home" mate "$mate"
+  fm_write_secondmate_meta "$home/state/mate.meta" "$mate" "firstmate:fm-mate" sample
+  awk 'BEGIN {
+    for (i = 1; i <= 3; i++) {
+      printf "working [key=phase%d]: ", i
+      for (j = 0; j < 49152; j++) printf "%d", i
+      printf "\n"
+      printf "needs-decision [key=choice%d]: ", i
+      for (j = 0; j < 49152; j++) printf "%d", i
+      printf "\n"
+    }
+    print "done [key=unrelated]: latest event"
+  }' > "$home/state/mate.status"
+  fakebin=$(make_fakebin "$home")
+  canonical="$home/snapshot.json"
+  for source in parent-event-fallback structured-home; do
+    if [ "$source" = structured-home ]; then refresh_local_secondmate_ledgers "$home"; fi
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_PARENT_ACTIVITY_BYTES=393216 \
+      FM_SNAPSHOT_PARENT_ACTIVITY_TIMEOUT=10 \
+      "$ROOT/bin/fm-fleet-snapshot.sh" --json > "$canonical" \
+      || fail "snapshot failed with oversized parent evidence ($source)"
+    jq -e --arg source "$source" '
+      .secondmate_current.records[] | select(.id == "mate")
+      | .provenance.selected == $source
+        and (.parent_event | .note == "latest event"
+          and .activity_scan.input_truncated == false
+          and .activity_scan.records == .open_activities
+          and (.open_activities | map(.key)) == ["phase1", "phase2", "phase3"]
+          and (.open_activities | map(.summary | length) | add) > 131072
+          and (.open_activities | to_entries | all(.[];
+            .value.summary == (((.key + 1) | tostring) * 49152)))
+          and (.open_decisions | map(.key)) == ["choice1", "choice2", "choice3"]
+          and (.open_decisions | map(.summary)) == (.open_activities | map(.summary))
+          and (if $source == "structured-home"
+               then (.reconciliation.activities | map({key,verb,summary})) == .open_activities
+                 and (.reconciliation.decisions | map({key,verb,summary})) == .open_decisions
+               else has("reconciliation") | not end))
+    ' "$canonical" >/dev/null || fail "snapshot lost oversized parent evidence ($source)"
+  done
+  pass "oversized secondmate parent evidence survives both snapshot paths"
+}
+
 test_active_child_overrides_old_parent_event() {
   local home mate fakebin json canonical
   home=$(make_home active-child-parent)
@@ -3453,6 +3500,7 @@ test_supplied_secondmate_questions_and_legacy_optional_fields() {
 }
 
 fm_test_run \
+  test_large_secondmate_parent_evidence_survives_snapshot \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \
