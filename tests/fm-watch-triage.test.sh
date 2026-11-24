@@ -4497,6 +4497,119 @@ test_procevent_marker_failure_exits_and_replays() {
 
 # --- heartbeat: no-change absorbed, backstop surfaces a missed status --------
 
+test_worker_health_reports_only_active_workers_with_proven_exits() {
+  local dir state fakebin out task kind pid
+  dir=$(make_case worker-health); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  printf 'mate\n' > "$dir/.fm-secondmate-home"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) printf '%s\n' dead live unknown ;;
+  display-message)
+    case "$*" in
+      *test:dead*pane_current_command*) printf 'bash\n' ;;
+      *test:live*pane_current_command*) printf 'grok\n' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;; # Includes capture-pane, even for the endpoints that still exist.
+esac
+SH
+  for task in dead missing live unknown paused parked held finished mate starting; do
+    kind=ship
+    [ "$task" != mate ] || kind=secondmate
+    [ "$task" != missing ] || kind=scout
+    printf 'window=test:%s\nkind=%s\n' "$task" "$kind" > "$state/$task.meta"
+    [ "$task" = starting ] || set_mtime "$(( $(date +%s) - 120 ))" "$state/$task.meta"
+    case "$task" in
+      paused) printf 'paused [key=waiting]: external wait\nresolved [key=other]: unrelated\n' ;;
+      held) printf 'captain-held: pending review\n' ;;
+      finished) printf 'done: work is ready\nresolved: bookkeeping\n' ;;
+      *) printf 'working: implementing\n' ;;
+    esac > "$state/$task.status"
+    prime_status_seen "$state" "$state/$task.status" || fail "could not mark $task status as seen"
+  done
+  printf 'pending=1\n' > "$state/parked.review-park"
+
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config"
+  pid=$!
+  wait_for_exit "$pid" 150 || { reap "$pid"; fail "worker health did not wake: $(cat "$out")"; }
+  awk -F '\t' '$3 == "check" && $5 ~ /worker agent exited:/ { print $4 }' "$state/.wake-queue" \
+    | sort | diff -u <(printf 'dead\nmissing\n') - || fail "worker health did not isolate confirmed exits"
+  grep -F 'task=dead endpoint=test:dead (dead)' "$out" >/dev/null || fail "wake did not identify the shell-only task"
+  grep -F 'task=missing endpoint=test:missing (missing)' "$state/.wake-queue" >/dev/null \
+    || fail "wake did not identify the missing endpoint"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the worker health wake"
+
+  set_mtime "$(( $(date +%s) - 700 ))" "$state/.last-worker-health"
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "worker health repeated a reported exit: $(cat "$out")"; }
+  reap "$pid"
+
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" dead >/dev/null || fail "could not arm the replacement"
+  set_mtime "$(( $(date +%s) - 700 ))" "$state/.last-worker-health"
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_CONFIG_OVERRIDE="$dir/config" FM_WATCH_HANDLING_SUCCESSOR=1
+  pid=$!
+  wait_for_exit "$pid" 150 || { reap "$pid"; fail "worker health did not report a replacement's exit"; }
+  grep -F 'task=dead endpoint=test:dead (dead)' "$out" >/dev/null || fail "the new incarnation did not re-arm the check"
+  pass "the secondmate watcher reports only proven active worker exits, even with no status or pane changes"
+}
+
+test_worker_health_oom_journal_retries_without_replay() {
+  local dir state fakebin out pid start event
+  dir=$(make_case worker-health-oom); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  start=$(( $(date +%s) - 90 )); event=$(( start + 5 ))
+  set_mtime "$start" "$state/.last-heartbeat"
+  cat > "$fakebin/journalctl" <<'SH'
+#!/usr/bin/env bash
+set -u
+dir=${0%/fakebin/journalctl}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --since) since=${2#@}; shift ;;
+    --until) until=${2#@}; shift ;;
+    _TRANSPORT=kernel) kernel=1 ;;
+  esac
+  shift
+done
+[ "${kernel:-}" = 1 ] || exit 2
+printf '%s %s\n' "$since" "$until" >> "$dir/journal.calls"
+[ ! -e "$dir/journal.unavailable" ] || exit 1
+printf '%s\n' 'ordinary kernel event'
+if [ "$since" -le "$FM_TEST_OOM_EVENT" ] && [ "${until%%.*}" -ge "$FM_TEST_OOM_EVENT" ]; then
+  printf '%s\n' 'Out of memory: Killed process 1234 (agent)' 'Memory cgroup out of memory: Killed process 5678 (worker)'
+fi
+SH
+  chmod +x "$fakebin/journalctl"
+  : > "$dir/journal.unavailable"
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_TEST_OOM_EVENT="$event"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "an unavailable journal caused a wake: $(cat "$out")"; }
+  reap "$pid"
+  rm -f "$dir/journal.unavailable"
+  touch "$state/.last-heartbeat"
+  set_mtime "$(( $(date +%s) - 700 ))" "$state/.last-worker-health"
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_TEST_OOM_EVENT="$event" FM_WATCH_HANDLING_SUCCESSOR=1
+  pid=$!
+  wait_for_exit "$pid" 150 || { reap "$pid"; fail "the journal retry did not deliver the missed OOM wake"; }
+  grep -Fx "check: kernel out-of-memory: 2 journal entries since $start" "$out" >/dev/null \
+    || fail "OOM wake did not use the original checkpoint: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the OOM wake"
+
+  set_mtime "$(( $(date +%s) - 700 ))" "$state/.last-worker-health"
+  watch_bg "$state" "$fakebin" "$out" env FM_HOME="$dir" FM_TEST_OOM_EVENT="$event"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "the OOM wake replayed: $(cat "$out")"; }
+  reap "$pid"
+  awk -v start="$start" '
+    NR == 1 && $1 == start { first=1 }
+    NR == 2 && $1 == start { retry=1; through=int($2)+1 }
+    NR == 3 && $1 == through { next_check=1 }
+    END { exit !(NR == 3 && first && retry && next_check) }
+  ' "$dir/journal.calls" || fail "journal windows were not consecutive after the retry"
+  pass "the watcher preserves the journal interval across read failure and advances it once the OOM wake is queued"
+}
+
 test_heartbeat_no_change_absorbed() {
   local dir state fakebin out pid i sig
   dir=$(make_case heartbeat-absorb); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
@@ -5552,6 +5665,8 @@ fm_test_run \
   test_procevent_surface_serializes_with_drain \
   test_procevent_surface_crash_boundaries \
   test_procevent_marker_failure_exits_and_replays \
+  test_worker_health_reports_only_active_workers_with_proven_exits \
+  test_worker_health_oom_journal_retries_without_replay \
   test_heartbeat_no_change_absorbed \
   test_heartbeat_backstop_surfaces_unsurfaced_status \
   test_heartbeat_backstop_surfaces_a_masked_status \

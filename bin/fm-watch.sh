@@ -171,6 +171,11 @@
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
 #                          upstream receipt
+#   check: worker agent exited: task=<id> endpoint=<target> (<verdict>)
+#                          a secondmate's own active worker has a confirmed
+#                          dead agent or missing endpoint. Detection only.
+#   check: kernel out-of-memory: <count> journal entries since <epoch>
+#                          newly observed kernel OOM records on this host.
 #   check: secondmate wake-loop stalled: mate=<id> row=<seq> idle=<seconds>s
 #                          an actionable row in an endpoint-recorded local
 #                          secondmate home's durable wake queue did not advance
@@ -364,6 +369,9 @@ WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derive
 WATCHER_STALL_BOUND=$(fm_watcher_stall_bound "$POLL")
 HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
+# Independent of heartbeat backoff and pane captures, in seconds.
+WORKER_HEALTH_SECS=${FM_WORKER_HEALTH_SECS:-600}
+case "$WORKER_HEALTH_SECS" in ''|*[!0-9]*|0*) WORKER_HEALTH_SECS=600 ;; esac
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
@@ -1905,14 +1913,27 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
 # file exists. The incarnation half re-arms a relaunch: a successor's own later
 # death is reported in full even when its dead display hashes identically to the
 # reported one. Only when no incarnation token is readable for the task does the
-# pane hash stand in as the discriminator - an unreadable token must never mean
+# metadata signature (in a secondmate home) or the pane hash stands in as the
+# discriminator. An unreadable token must never mean
 # re-report on every threshold, so that fallback keeps today's hash-keyed absorb,
 # with the residual that a record-less successor dying into a byte-identical dead
 # display stays absorbed. Under one unchanged incarnation a dead pane's static
 # display absorbs on every threshold either way.
 # Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
+dead_record_identity() {  # <task> [pane-hash]
+  local gen meta_sig
+  if gen=$(fm_busy_current_gen "$STATE" "$1"); then
+    printf '%s' "$gen"
+  elif [ -f "$FM_HOME/.fm-secondmate-home" ] \
+    && meta_sig=$(fm_wake_signal_sig "$STATE/$1.meta") && [ -n "$meta_sig" ]; then
+    printf 'meta:%s' "$meta_sig"
+  else
+    printf '%s' "${2:-}"
+  fi
+}
+
 wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-hash> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 key marker agent_state detail reason gen id
+  local win=$1 since_file=$2 label=$3 age=$4 hash=$5 task=$6 key marker agent_state detail reason id
   key=$(window_key "$win")
   marker="$STATE/.dead-reported-$key"
   agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
@@ -1924,10 +1945,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
   date +%s > "$since_file"
-  id=$hash
-  if gen=$(fm_busy_current_gen "$STATE" "$task"); then
-    id=$gen
-  fi
+  id=$(dead_record_identity "$task" "$hash")
   if [ "$(cat "$marker" 2>/dev/null || true)" = "$agent_state $id" ]; then
     triage_log "absorbed $label (agent $agent_state, already reported once, idle ${age}s): $win"
     return 0
@@ -1941,6 +1959,101 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   printf '%s %s' "$agent_state" "$id" > "$marker"
   clear_write_tracking "$key"
   wake "$reason"
+}
+
+worker_health_active() {  # <task>
+  local task=$1 status last
+  [ ! -e "$STATE/$task.review-park" ] || return 1
+  status=$(status_declared_wait_line "$STATE/$task.status")
+  status_is_paused_or_captain_held "$status" && return 1
+  # A decision resolution is an event, and cannot reopen a completed task.
+  last=$(last_crew_status_line "$STATE/$task.status")
+  case "$(status_line_verb "$last")" in done|failed) return 1 ;; esac
+  return 0
+}
+
+worker_health_scan() {
+  local meta task kind backend target id verdict marker prior reason
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+    task=${meta##*/}; task=${task%.meta}
+    case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    kind=$(fm_meta_get "$meta" kind)
+    case "$kind" in ship|scout|'') ;; *) continue ;; esac
+    target=$(fm_backend_target_of_meta "$meta") || continue
+    # Metadata can already be present while a fresh launch is still starting.
+    [ "$(age_of "$meta")" -ge 60 ] || continue
+    worker_health_active "$task" || continue
+    backend=$(fm_backend_of_meta "$meta")
+    id=$(dead_record_identity "$task")
+    [ -n "$id" ] || continue
+    marker="$STATE/.dead-reported-$(window_key "$target")"
+    # A stuck backend read must leave time to check the other endpoints.
+    # shellcheck disable=SC2016 # Arguments expand in the timed child shell.
+    verdict=$(fm_run_timed 10 bash -c '
+      . "$1/fm-backend.sh"
+      fm_backend_agent_state "$2" "$3"
+    ' _ "$SCRIPT_DIR" "$backend" "$target" </dev/null 2>/dev/null) || continue
+    [ "$id" = "$(dead_record_identity "$task")" ] \
+      && [ "$target" = "$(fm_backend_target_of_meta "$meta")" ] \
+      && [ "$backend" = "$(fm_backend_of_meta "$meta")" ] || continue
+    case "$verdict" in
+      alive) rm -f "$marker" || return 1; continue ;;
+      dead|missing) ;;
+      *) continue ;;
+    esac
+    prior=$(cat "$marker" 2>/dev/null || true)
+    [ "$prior" != "$verdict $id" ] || continue
+    worker_health_active "$task" || continue
+    task_captain_call_open "$task" && continue
+    reason="check: worker agent exited: task=$task endpoint=$target ($verdict). Reconcile the task and preserve unlanded work."
+    fm_wake_append check "$task" "$reason" || return 1
+    printf '%s %s' "$verdict" "$id" > "$marker" || return 1
+    [ -n "$WORKER_HEALTH_REASON" ] || WORKER_HEALTH_REASON=$reason
+  done
+}
+
+kernel_oom_scan() {  # <exclusive upper epoch>
+  local now=$1 cursor="$STATE/.oom-journal-through" since count reason
+  command -v journalctl >/dev/null 2>&1 || return 0
+  since=$(cat "$cursor" 2>/dev/null || true)
+  case "$since" in
+    ''|*[!0-9]*)
+      since=$(stat_mtime "$STATE/.last-heartbeat") || return 0
+      printf '%s\n' "$since" > "$cursor" || return 1
+      ;;
+  esac
+  [ "$since" -lt "$now" ] || return 0
+  # The interval is half-open. Keep its start on a failed read and advance
+  # only after any resulting wake is durable. The transport match also covers
+  # retained prior boots, which journalctl -k would skip.
+  if ! count=$(
+    set -o pipefail
+    LC_ALL=C fm_run_timed 10 journalctl --no-pager --output=cat \
+      --since "@$since" --until "@$((now - 1)).999999" _TRANSPORT=kernel </dev/null 2>/dev/null \
+      | awk '/^oom-kill:|^[^ ]+ invoked oom-killer:|^(Out of memory: |Memory cgroup out of memory: )/ { n++ } END { print n+0 }'
+  ); then
+    triage_log "kernel OOM journal check unavailable"
+    return 0
+  fi
+  if [ "$count" -gt 0 ]; then
+    reason="check: kernel out-of-memory: $count journal entries since $since"
+    fm_wake_append check kernel-oom "$reason" || return 1
+    [ -n "$WORKER_HEALTH_REASON" ] || WORKER_HEALTH_REASON=$reason
+  fi
+  printf '%s\n' "$now" > "$cursor"
+}
+
+worker_health_tick() {
+  local tick="$STATE/.last-worker-health" now WORKER_HEALTH_REASON=''
+  [ "$(age_of "$tick")" -ge "$WORKER_HEALTH_SECS" ] || return 0
+  now=$(date +%s) || return 1
+  kernel_oom_scan "$now" || return 1
+  if [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+    worker_health_scan || return 1
+  fi
+  touch "$tick" || return 1
+  [ -z "$WORKER_HEALTH_REASON" ] || wake "$WORKER_HEALTH_REASON"
 }
 
 # A guard file is trusted only when it is a regular file, not a symlink, owned
@@ -4169,6 +4282,13 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   touch "$STATE/.last-watcher-beat"
+
+  # Run before signal and stale handling so a noisy task cannot starve the
+  # fixed-cadence heartbeat checks.
+  worker_health_tick || {
+    echo 'watcher: worker health check failed' >&2
+    exit 1
+  }
 
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
