@@ -301,6 +301,33 @@ test_spawn_gate_end_to_end() {
   pass "a real spawn is admitted with room, deferred with exit 75 and its item queued while a gate is closed or clearing, and admitted after it reopens"
 }
 
+test_memory_disk_spawn_gate_end_to_end() {
+  local c out rc
+  c=$(make_case memory-disk task-a task-b)
+  printf '0\nadmit-spawns\nspawn-admission memory-disk\nmin-avail-gb 4\nmin-disk-gb 20\n' \
+    > "$c/home/config/lane-capacity"
+  set_mem "$c" 5
+  printf '20971520\n' > "$c/v/disk_kb"
+  rc=0; out=$(spawn_ship "$c" task-a) || rc=$?
+  assert_admitted "$c" task-a "$rc" "$out" "a spawn at both resource thresholds"
+
+  set_mem "$c" 4
+  rc=0; out=$(spawn_ship "$c" task-b "$c/unused") || rc=$?
+  assert_deferred "$c" task-b "$rc" "$out" "a spawn without memory headroom"
+  assert_contains "$out" 'memory: no room for a 1 GB lane' "the deferral must identify memory"
+
+  set_mem "$c" 5
+  printf '20971519\n' > "$c/v/disk_kb"
+  rc=0; out=$(spawn_ship "$c" task-b "$c/unused") || rc=$?
+  assert_deferred "$c" task-b "$rc" "$out" "a spawn below the disk floor"
+  assert_contains "$out" 'disk: home' "the deferral must identify the home disk"
+
+  printf '20971520\n' > "$c/v/disk_kb"
+  rc=0; out=$(spawn_ship "$c" task-b) || rc=$?
+  assert_admitted "$c" task-b "$rc" "$out" "the same queued task after the disk recovered"
+  pass "memory and disk deferrals keep a task queued until both resources recover"
+}
+
 # Eight spawn requests inside one publish interval never exceed the damped
 # budget, however much room the raw budget shows.
 test_burst_of_spawns_never_exceeds_the_damped_budget() {
@@ -564,6 +591,7 @@ test_live_load_shrinks_and_recovers() {
 }
 
 test_spawn_gate_end_to_end
+test_memory_disk_spawn_gate_end_to_end
 test_burst_of_spawns_never_exceeds_the_damped_budget
 test_watcher_publish_cycle_feeds_the_next_spawn
 test_idle_reclaim_from_real_workers

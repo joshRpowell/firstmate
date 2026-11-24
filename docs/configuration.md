@@ -962,6 +962,11 @@ While the file exists, the watcher runs `bin/fm-capacity.sh --publish` detached 
 Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` checks the same verdict: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 Only with `admit-spawns` does `bin/fm-spawn.sh` ask it, as `--spawn-gate`, before a fresh ship or scout: a refusal defers the spawn with exit 75 and leaves the task queued, and a malformed file that names `admit-spawns`, or a file that exists but cannot be read, refuses spawns rather than guessing; without that key no spawn reads the verdict, and nothing in the environment skips it.
+In either fixed or auto mode, add `spawn-admission memory-disk` alongside `admit-spawns` to base spawn admission solely on the memory and disk floors.
+The regular capacity verdict still drives reports, publishes, and `--admit`; the spawn gate skips the lane cap or auto budget, load rules, and other lane-capacity constraints.
+The gate requires room for the default 1 GB lane above `min-avail-gb` (or at least 10% free memory when unset), and `min-disk-gb` free on the home filesystem and each reported disk (or 5 GB when unset).
+A fresh pressure-file beat can lower the available memory reading and provide additional disk rows.
+Unmeasurable memory or home disk space defers the spawn.
 The script's header owns the report line, the published document's fields, the verdict, the auto budget's rules and thresholds, the beat freshness rules, the host-constraint thresholds, and the probe fallbacks; `bin/fm-lane-vitals-lib.sh` owns how each vital is measured.
 
 ## PR-ready line after green (config/ready-after-green)

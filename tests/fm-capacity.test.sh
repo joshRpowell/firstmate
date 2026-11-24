@@ -401,6 +401,61 @@ CFG
   pass "limits close lanes with named reasons, and --admit exits 0, 75, or 1"
 }
 
+test_memory_disk_spawn_gate() {
+  local home config fakebin out rc cap
+  home=$(make_home memory-disk 1 0)
+  config="$home/config/lane-capacity"
+  fakebin=$(make_probes "$TMP_ROOT/p-memory-disk" 17 5 6 20971520)
+  printf '%s\n' 107374182400 > "$fakebin/memsize"
+  printf '1\nmin-avail-gb 4\nmin-disk-gb 20\nadmit-spawns\n' > "$config"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 75 "$rc" "legacy spawn gate on an overloaded host"
+  assert_contains "$out" 'cpu: load 17 on 6 cores' "legacy admission must still enforce the CPU gate"
+
+  printf 'spawn-admission memory-disk\n' >> "$config"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --admit) || rc=$?
+  expect_code 75 "$rc" "the regular verdict should still defer"
+  assert_contains "$out" 'cpu: load 17 on 6 cores' "the regular verdict must still report CPU pressure"
+
+  : > "$home/reserved.flag"
+  write_beat "$home/beat.json" critical 12 100 2.8 17 true 'CPU saturated' 20
+  for cap in 0 auto; do
+    printf '%s\nmin-avail-gb 4\nmin-disk-gb 20\nmax-load1 6\n' "$cap" > "$config"
+    printf 'admit-spawns\nspawn-admission memory-disk\npressure-file %s\nreserve-flag %s\n' \
+      "$home/beat.json" "$home/reserved.flag" >> "$config"
+    rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+    expect_code 0 "$rc" "$cap: exactly 5 GB of memory and 20 GB of disk should admit: $out"
+  done
+
+  write_beat "$home/beat.json" critical 4.99 100 2.8 17 true 'CPU saturated' 19
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 75 "$rc" "a fresh beat below both floors must defer"
+  assert_contains "$out" 'memory: no room for a 1 GB lane: 4.99 GB available, 4 GB kept; disk: disk 19 GB free, under 20 GB' \
+    "only measured memory and disk should explain the deferral"
+
+  write_beat "$home/beat.json" ok 99 100 0 0 false '' 99
+  fakebin=$(make_probes "$TMP_ROOT/p-memory-disk-low" 17 4 6 20971519)
+  printf '%s\n' 107374182400 > "$fakebin/memsize"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 75 "$rc" "a healthy beat must not hide either low live reading"
+  assert_contains "$out" '4.00 GB available, 4 GB kept; disk: home' "the deferral must name both local resources"
+
+  fakebin=$(make_probes "$TMP_ROOT/p-memory-disk-unknown" '' '' '' '')
+  printf '1\nadmit-spawns\nspawn-admission memory-disk\n' > "$config"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 75 "$rc" "unmeasurable resources must defer"
+  assert_contains "$out" 'memory: available memory could not be measured; disk: free space on the home filesystem could not be measured' \
+    "unmeasurable resources must be named"
+  printf '1\nspawn-admission memory-disk\n' > "$config"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 0 "$rc" "the modifier alone must leave the spawn gate off: $out"
+  printf '1\nadmit-spawns\nspawn-admission disk\n' > "$config"
+  rc=0; out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate) || rc=$?
+  expect_code 1 "$rc" "a malformed admission value must refuse"
+  assert_contains "$out" 'spawn-admission needs the value memory-disk' "a malformed admission value must be diagnosed"
+  pass "memory-disk spawn admission is opt-in and checks only measurable memory and disk headroom"
+}
+
 # The fixed-cap path, pinned as explicit expected output: a cap with room under
 # its floors, a full cap whose floors are all breached, and the --admit exits.
 test_fixed_cap_scenarios() {
@@ -571,6 +626,7 @@ test_several_pressure_files
 test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged
 test_limits_and_admit
+test_memory_disk_spawn_gate
 test_fixed_cap_scenarios
 test_publish_document
 test_captain_and_quota

@@ -7,7 +7,7 @@
 #   fm-capacity.sh --json     the fm-lane-capacity.v1 document on stdout
 #   fm-capacity.sh --publish  write that document to state/lane-capacity.json
 #   fm-capacity.sh --admit    this home's own admission verdict as an exit status
-#   fm-capacity.sh --spawn-gate  --admit, but only when config/lane-capacity
+#   fm-capacity.sh --spawn-gate  check admission when config/lane-capacity
 #                             declares admit-spawns (bin/fm-spawn.sh's check)
 #   fm-capacity.sh --spawn-gate-enabled  exit 0 when --spawn-gate would judge
 #                             a spawn, 1 when it would admit unconditionally
@@ -118,15 +118,17 @@
 # and 75 with one `deferred:` line on stderr when it does not. --spawn-gate
 # exits 0 at once unless the file declares admit-spawns (a malformed file exits
 # 1 only when one of its lines names admit-spawns, and a file that exists but
-# cannot be read exits 1, since nothing proves it does not), and is otherwise
-# --admit; bin/fm-spawn.sh owns where it runs.
+# cannot be read exits 1, since nothing proves it does not). It normally uses
+# the --admit verdict. With spawn-admission memory-disk it checks only memory
+# and disk; see docs/configuration.md "Lane capacity". bin/fm-spawn.sh owns where
+# it runs.
 #
 # Auto mode. A first line of `auto` replaces the fixed cap with a lane budget
 # measured on every call; an integer first line keeps everything above exactly.
 # Auto-only keys: max-lanes N (the one optional ceiling, published as
 # cap.target) and min-gpu-free-gb X (count the GPU). admit-spawns (the spawn
-# gate) applies to both modes. Auto mode needs jq; without it nothing is
-# admitted.
+# gate) applies to both modes. The auto budget needs jq; without it the
+# regular auto verdict does not admit.
 #   Lanes: this home's records, plus the records of every other local home on
 #   this machine (fm_local_firstmate_state_dirs) for young lanes and the
 #   ceiling; an unreadable walk counts this home only and says so in notes.
@@ -328,6 +330,7 @@ max_load1=
 max_lanes=
 min_gpu_free_gb=
 admit_spawns=0
+spawn_admission=verdict
 captain_idle=
 quota_provider=
 pressure_files=
@@ -366,7 +369,7 @@ parse_lane_config() {
     [ "$key" = "$line" ] || rest=$(printf '%s' "${line#* }" | sed 's/^ *//')
     value=${rest%% *}
     case "$key" in
-      min-avail-gb|min-disk-gb|max-load1|captain-idle|quota-provider|pressure-file|reserve-flag) ;;
+      min-avail-gb|min-disk-gb|max-load1|captain-idle|quota-provider|pressure-file|reserve-flag|spawn-admission) ;;
       admit-spawns) ;;
       max-lanes|min-gpu-free-gb)
         [ "$cap_mode" = auto ] || { config_error "$lineno" "$key needs auto on the first line"; return 1; }
@@ -400,6 +403,10 @@ parse_lane_config() {
         target=$max_lanes
         ;;
       admit-spawns) admit_spawns=1 ;;
+      spawn-admission)
+        [ "$value" = memory-disk ] || { config_error "$lineno" "$key needs the value memory-disk"; return 1; }
+        spawn_admission=$value
+        ;;
       captain-idle)
         is_uint "$value" && [ "${#value}" -le 9 ] && [ "$((10#$value))" -gt 0 ] || { config_error "$lineno" "captain-idle needs a positive number of seconds"; return 1; }
         captain_idle=$((10#$value))
@@ -434,7 +441,7 @@ if [ -e "$LANE_CONFIG" ]; then
     cap_mode=fixed max_lanes='' min_gpu_free_gb=''
   fi
 fi
-# --spawn-gate is --admit for bin/fm-spawn.sh, and only when the file opts in;
+# --spawn-gate checks admission for bin/fm-spawn.sh only when the file opts in;
 # a malformed file refuses only when one of its lines asks for the gate, and an
 # unreadable one always refuses, because it cannot show that it does not.
 if [ "$mode" = spawn_gate ] || [ "$mode" = spawn_gate_enabled ]; then
@@ -454,6 +461,9 @@ if [ "$mode" = spawn_gate ] || [ "$mode" = spawn_gate_enabled ]; then
   fi
   [ "$gate_enabled" -eq 1 ] || exit 0
   mode=admit
+  if [ "$target" != invalid ] && [ "$spawn_admission" = memory-disk ]; then
+    mode=spawn_memory_disk
+  fi
 fi
 
 # --- host probes ------------------------------------------------------------
@@ -462,16 +472,19 @@ windows=0
 case "$os" in MINGW*|MSYS*) windows=1 ;; esac
 
 load1=unknown
-if [ "$os" = Darwin ]; then
-  v=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')
-else
-  v=$(awk '{print $1}' "$PROC_ROOT/loadavg" 2>/dev/null)
-fi
-case "$v" in [0-9]*) load1=$v ;; esac
+cores=unknown
+if [ "$mode" != spawn_memory_disk ]; then
+  if [ "$os" = Darwin ]; then
+    v=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')
+  else
+    v=$(awk '{print $1}' "$PROC_ROOT/loadavg" 2>/dev/null)
+  fi
+  case "$v" in [0-9]*) load1=$v ;; esac
 
-cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=
-is_uint "$cores" || cores=$(sysctl -n hw.logicalcpu 2>/dev/null) || cores=
-is_uint "$cores" && [ "$cores" -gt 0 ] || cores=unknown
+  cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=
+  is_uint "$cores" || cores=$(sysctl -n hw.logicalcpu 2>/dev/null) || cores=
+  is_uint "$cores" && [ "$cores" -gt 0 ] || cores=unknown
+fi
 
 mem_free_pct=unknown
 probe_avail_gb=
@@ -494,7 +507,7 @@ else
 fi
 
 disk_free_mb=unknown
-v=$(df -Pk "$FM_HOME" 2>/dev/null | awk 'NR==2{print int($4 / 1024)}')
+read -r v disk_free_kb <<< "$(df -Pk "$FM_HOME" 2>/dev/null | awk 'NR==2{print int($4 / 1024), $4}')"
 is_uint "$v" && disk_free_mb=$v
 probe_disks=
 [ "$disk_free_mb" = unknown ] || probe_disks="home	$(awk -v m="$disk_free_mb" 'BEGIN{printf "%.1f", m / 1024}')
@@ -1101,6 +1114,64 @@ add_constraint() {  # <name> <reason> [published reason, default the reason]
   pub_reasons="$pub_reasons${3-$2}
 "
 }
+finish_admission() {  # <true|false>
+  [ "$1" != true ] || exit 0
+  echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $(printf '%s' "$reasons" | paste -sd ';' - | sed 's/;/; /g')" >&2
+  exit 75
+}
+check_avail_floor() {  # <available GB> <kept GB>
+  if num_lt "$(awk -v a="$1" -v k="$2" 'BEGIN{print a - k}')" "$LANE_FOOTPRINT_GB"; then
+    add_constraint memory "memory: no room for a $LANE_FOOTPRINT_GB GB lane: $1 GB available, $2 GB kept"
+  fi
+}
+check_disk_floor() {  # <disk label> <free GB> <kept GB>
+  if num_lt "$2" "$3"; then
+    add_constraint disk "disk: $1 $2 GB free, under $3 GB"
+  fi
+}
+
+if [ "$mode" = spawn_memory_disk ]; then
+  if [ "$windows" -eq 1 ]; then
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    # shellcheck source=bin/fm-lane-vitals-lib.sh
+    . "$SCRIPT_DIR/fm-lane-vitals-lib.sh"
+    if host=$(fm_lane_vitals_windows_host); then
+      read -r probe_avail_gb probe_total_gb _ <<< "$host"
+    fi
+  fi
+  lim_avail=$probe_avail_gb lim_total=$probe_total_gb
+  if [ "$basis" = beat ] && [ -n "$avail_gb" ] &&
+    { [ -z "$lim_avail" ] || num_lt "$avail_gb" "$lim_avail"; }; then
+    lim_avail=$avail_gb lim_total=${total_gb:-$probe_total_gb}
+  fi
+  if [ -z "$lim_avail" ]; then
+    add_constraint memory "memory: available memory could not be measured"
+  elif [ -n "$min_avail_gb" ]; then
+    check_avail_floor "$lim_avail" "$min_avail_gb"
+  elif ! num_lt 0 "${lim_total:-0}"; then
+    add_constraint memory "memory: total memory could not be measured"
+  elif awk -v a="$lim_avail" -v t="$lim_total" -v p="$MEM_FREE_MIN_PCT" 'BEGIN{exit !(a * 100 < t * p)}'; then
+    add_constraint memory "memory: $lim_avail GB available of $lim_total GB, under $MEM_FREE_MIN_PCT% free"
+  fi
+  disk_floor=${min_disk_gb:-$((DISK_FREE_MIN_MB / 1024))}
+  if is_uint "$disk_free_kb"; then
+    home_disk_gb=$(awk -v k="$disk_free_kb" 'BEGIN{printf "%.15g", k / 1048576}')
+    check_disk_floor home "$home_disk_gb" "$disk_floor"
+  else
+    add_constraint disk "disk: free space on the home filesystem could not be measured"
+  fi
+  if [ "$basis" = beat ]; then
+    while IFS=$'\t' read -r dlabel dfree; do
+      [ -z "$dfree" ] || check_disk_floor "$dlabel" "$dfree" "$disk_floor"
+    done <<EOF
+$disks
+EOF
+  fi
+  [ -n "$constraints" ] || finish_admission true
+  finish_admission false
+fi
+
 if [ "$basis" = probe ]; then
   # In auto mode the gates own cpu, with hysteresis, and the budget owns memory and disk.
   [ "$probe_cpu" -eq 0 ] || [ "$cap_mode" = auto ] || add_constraint cpu "cpu: load $load1 on $cores cores"
@@ -1112,14 +1183,12 @@ lim_load1=$p_load1
 [ -n "$lim_load1" ] || [ "$load1" = unknown ] || lim_load1=$load1
 lim_disks=${disks:-$probe_disks}
 if [ "$cap_mode" != auto ] && [ -n "$min_avail_gb" ] && [ -n "$lim_avail" ]; then
-  if num_lt "$(awk -v a="$lim_avail" -v k="$min_avail_gb" 'BEGIN{print a - k}')" "$LANE_FOOTPRINT_GB"; then
-    add_constraint memory "memory: no room for a $LANE_FOOTPRINT_GB GB lane: $lim_avail GB available, $min_avail_gb GB kept"
-  fi
+  check_avail_floor "$lim_avail" "$min_avail_gb"
 fi
 if [ "$cap_mode" != auto ] && [ -n "$min_disk_gb" ]; then
   while IFS='	' read -r dlabel dfree; do
     [ -n "$dfree" ] || continue
-    num_lt "$dfree" "$min_disk_gb" && add_constraint disk "disk: $dlabel $dfree GB free, under $min_disk_gb GB"
+    check_disk_floor "$dlabel" "$dfree" "$min_disk_gb"
   done <<EOF
 $lim_disks
 EOF
@@ -1169,9 +1238,7 @@ if [ "$mode" = admit ]; then
     echo "fm-capacity: $target_error" >&2
     exit 1
   fi
-  [ "$admit" = true ] && exit 0
-  echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $(printf '%s' "$reasons" | paste -sd ';' - | sed 's/;/; /g')" >&2
-  exit 75
+  finish_admission "$admit"
 fi
 
 # --- report -----------------------------------------------------------------
