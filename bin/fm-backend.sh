@@ -1458,6 +1458,8 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   else
     fm_backend_composer_state "$backend" "$target" >/dev/null || true
   fi
+  # Subsequent Herdr composer reads must leave the pre-submit capture intact.
+  # shellcheck disable=SC2034 # Read through the adapter's dynamic scope.
   FM_HERDR_SEND_PRE=''
   if dialog=$(fm_composer_blocking_dialog_noted); then
     if [ "$backend" = herdr ]; then
