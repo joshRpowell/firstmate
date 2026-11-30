@@ -40,12 +40,15 @@ TMP_ROOT=$(fm_test_tmproot fm-wake-daemon-e2e)
 # always-on standalone triage is covered by fm-watch-triage.test.sh. fakebin
 # shadows tmux. Echoes nothing; the caller reads $out.
 run_watcher_once() {
-  local state=$1 fakebin=$2 out=$3
+  local state=$1 fakebin=$2 out=$3 pid
   mkdir -p "$state"
+  fm_fake_exit0 "$fakebin" journalctl
   date '+%s' > "$state/.afk"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 50
+  pid=$!
+  wait_for_watcher_lock "$pid" "$state" || return 1
+  wait_for_exit "$pid" 300 || { cat "$out" >&2; return 1; }
 }
 
 ack_handled_wakes() {  # <state> <drain-stderr>
