@@ -710,7 +710,7 @@ test_kimi_teardown_removes_pointer_and_registry_token() {
 }
 
 test_kimi_falls_back_to_expanded_home_binary() {
-  local id rec out rc launch fallback
+  local id rec out rc launch fallback path_without_kimi
   id=kimi-fallback-z4
   rec=$(make_spawn_case fallback "$id")
   read_spawn_record "$rec"
@@ -718,7 +718,8 @@ test_kimi_falls_back_to_expanded_home_binary() {
   fallback="$HOME_DIR/.kimi-code/bin/kimi"
   mkdir -p "$(dirname "$fallback")"
   fm_fake_exit0 "$(dirname "$fallback")" kimi
-  out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  path_without_kimi=$(fm_test_base_path_sans "$BASE_PATH" kimi) || fail "could not isolate Kimi from the test PATH"
+  out=$(BASE_PATH="$path_without_kimi" run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
   rc=$?
   expect_code 0 "$rc" "Kimi HOME fallback spawn should succeed"
   launch=$(fm_test_launch_unframe "$(cat "$CASE_DIR/launch.log")")
@@ -728,14 +729,15 @@ test_kimi_falls_back_to_expanded_home_binary() {
 }
 
 test_kimi_missing_binary_refuses_before_pane_creation() {
-  local id rec out rc fallback
+  local id rec out rc fallback path_without_kimi
   id=kimi-missing-z5
   rec=$(make_spawn_case missing "$id")
   read_spawn_record "$rec"
   rm "$FAKEBIN_DIR/kimi"
   fallback="$HOME_DIR/.kimi-code/bin/kimi"
+  path_without_kimi=$(fm_test_base_path_sans "$BASE_PATH" kimi) || fail "could not isolate Kimi from the test PATH"
   rc=0
-  out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  out=$(BASE_PATH="$path_without_kimi" run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
   [ "$rc" -ne 0 ] || fail "missing Kimi executable should refuse the spawn"
   assert_contains "$out" "searched PATH for 'kimi'" "missing Kimi diagnostic omitted PATH"
   assert_contains "$out" "fallback '$fallback'" "missing Kimi diagnostic omitted expanded fallback"
