@@ -62,11 +62,18 @@ cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" \
 mkdir -p "$REMOTE_ROOT/bin/backends"
 cp "$ROOT/bin/backends/herdr.sh" "$REMOTE_ROOT/bin/backends/herdr.sh"
 printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
-# Appends its tag to a shared log, then optionally sleeps: the log order is the
-# observable execution order.
+# Appends its tag to a shared log, then sleeps or waits for a release marker.
+# The log order is the observable execution order.
 cat > "$REMOTE_ROOT/bin/fm-mark-job.sh" <<'SH'
 #!/bin/bash
 printf '%s\n' "$1" >> "$2"
+if [ -n "${4:-}" ]; then
+  for (( i=0; i<600; i++ )); do
+    [ ! -f "$4" ] || exit 0
+    sleep 0.1
+  done
+  exit 1
+fi
 sleep "${3:-0}"
 SH
 cat > "$REMOTE_ROOT/bin/fm-touch-job.sh" <<'SH'
@@ -186,20 +193,19 @@ assert_present "$STATE_ROOT/worker.ready" "the worker did not publish its readin
 # stays strictly behind A's running job.
 LOG_A="$TMP_ROOT/log-a"
 LOG_B="$TMP_ROOT/log-b"
-fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$HOME_A" fm-mark-job.sh a1 "$LOG_A" 4 < /dev/null > /dev/null
+RELEASE_A="$TMP_ROOT/release-a"
+fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$HOME_A" fm-mark-job.sh a1 "$LOG_A" 0 "$RELEASE_A" < /dev/null > /dev/null
 A1=$FM_REMOTE_JOB_ID
 wait_for_state "$A1" running || fail "home A's long job did not begin running"
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$HOME_A" fm-mark-job.sh a2 "$LOG_A" 0 < /dev/null > /dev/null
 A2=$FM_REMOTE_JOB_ID
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$HOME_EDGE" fm-mark-job.sh b1 "$LOG_B" 0 < /dev/null > /dev/null
 B1=$FM_REMOTE_JOB_ID
-B_BEGAN=$(date +%s)
 fm_remote_job_wait "$ACCOUNT_HOME" "$B1" || fail "$FM_REMOTE_JOB_ERROR"
-B_ELAPSED=$(( $(date +%s) - B_BEGAN ))
 [ "$FM_REMOTE_JOB_EXIT" -eq 0 ] || fail "home B's job behind home A's long job did not complete"
-[ "$B_ELAPSED" -le 3 ] || fail "home B's job waited ${B_ELAPSED}s behind home A's long job"
 [ "$(job_state "$A1")" = running ] || fail "home A's long job should still be running for the FIFO assertion"
 [ "$(cat "$LOG_A")" = a1 ] || fail "home A's queued job ran beside its running job: $(cat "$LOG_A")"
+touch "$RELEASE_A"
 fm_remote_job_reap "$ACCOUNT_HOME" "$B1" || fail "home B's job could not be reaped"
 fm_remote_job_wait "$ACCOUNT_HOME" "$A1" || fail "$FM_REMOTE_JOB_ERROR"
 fm_remote_job_wait "$ACCOUNT_HOME" "$A2" || fail "$FM_REMOTE_JOB_ERROR"
