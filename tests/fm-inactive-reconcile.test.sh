@@ -1166,7 +1166,9 @@ test_missing_parent_binding_names_itself() {
   printf 'mate\n' > "$MATE/.fm-secondmate-home"
   write_child "$MATE" child 'done: PR merged'
   write_child "$MATE" quiet 'working: quiet since'
-  out=$(FM_FAKE_CREW_STATE='done' run_reconcile "$MATE" --startup)
+  # This case needs both diagnostic paths under load. The budget cases above
+  # separately verify that a scan with a shorter deadline stops work.
+  out=$(FM_INACTIVE_RECONCILE_BUDGET_SECS=30 FM_FAKE_CREW_STATE='done' run_reconcile "$MATE" --startup)
   case "$out" in
     *"actionable: child outcome needs parent report: child=child"*".fm-secondmate-parent"*) ;;
     *) fail "a missing parent binding did not name itself for a ledger delivery: $out" ;;

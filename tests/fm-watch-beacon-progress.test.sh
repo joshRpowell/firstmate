@@ -92,12 +92,12 @@ guard_verdict() {  # <dir> -> "down" or "ok"
   esac
 }
 
-# Observe for <seconds>, recording the oldest beacon age seen and whether the
-# guard ever called the live watcher down. Starts only once a first beacon exists.
+# Observe until <seconds> elapses or the optional capture count is reached.
+# Record the oldest beacon age and whether the guard calls the watcher down.
 OBSERVED_MAX_AGE=0
 OBSERVED_DOWN=0
-observe() {  # <dir> <seconds>
-  local dir=$1 seconds=$2 beat end m age
+observe() {  # <dir> <seconds> [capture count]
+  local dir=$1 seconds=$2 required_captures=${3:-} beat end m age captures
   beat="$dir/state/.last-watcher-beat"
   OBSERVED_MAX_AGE=0
   OBSERVED_DOWN=0
@@ -110,6 +110,10 @@ observe() {  # <dir> <seconds>
       [ "$age" -le "$OBSERVED_MAX_AGE" ] || OBSERVED_MAX_AGE=$age
       [ "$(guard_verdict "$dir")" != down ] || OBSERVED_DOWN=1
     fi
+    if [ -n "$required_captures" ]; then
+      captures=$(cat "$dir/captures" 2>/dev/null || echo 0)
+      [ "${captures:-0}" -lt "$required_captures" ] || break
+    fi
     sleep 1
   done
   return 0
@@ -120,7 +124,7 @@ observe() {  # <dir> <seconds>
 test_slow_cycle_keeps_beacon_fresh() {
   local captures
   start_case slow-cycle 14 ""
-  observe "$CASE_DIR" 20 || { stop_case; fail "the watcher exited during a slow cycle: $(cat "$CASE_DIR/watch.out")"; }
+  observe "$CASE_DIR" 60 14 || { stop_case; fail "the watcher exited during a slow cycle: $(cat "$CASE_DIR/watch.out")"; }
   captures=$(cat "$CASE_DIR/captures" 2>/dev/null || echo 0)
   stop_case
   [ "$captures" -ge 14 ] \
