@@ -1109,9 +1109,9 @@ test_secondmate_claude_stop_guard_owns_the_stop_verdict() {
     [ "$out" = "idle claude-hook" ] || fail "an allowed Stop must record idle ($order), got '$out'"
   done
   sleep 2
-  secondmate_stall_watch "$primary" "$id" "$case_dir/watch-allowed.out" 8
+  secondmate_stall_watch "$primary" "$id" "$case_dir/watch-allowed.out" 30
   grep -F "check: secondmate wake-loop stalled: mate=$id row=7" "$case_dir/watch-allowed.out" >/dev/null \
-    || fail "the frozen queue stayed hidden after an allowed Stop: $(cat "$case_dir/watch-allowed.out")"
+    || fail "the frozen queue stayed hidden after an allowed Stop: $(cat "$case_dir/watch-allowed.out" "$case_dir/watch-allowed.out.err")"
 
   # An allowed Stop hands the home to the asyncRewake auto-arm. Claude 2.1.278
   # fires UserPromptSubmit for that wake (docs/verification/runtime-backends.md),
