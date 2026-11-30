@@ -264,12 +264,13 @@ test_unrecognized_output_is_indeterminate() {
 }
 
 test_missing_vendor_cli_is_reported_not_assumed() {
-  local case_dir fakebin line rc=0
+  local case_dir fakebin path_without_grok line rc=0
   case_dir="$TMP_ROOT/grok-absent"
   mkdir -p "$case_dir"
   fakebin=$(make_fakebin "$case_dir")
   rm -f "$fakebin/grok"
-  line=$(env "PATH=$fakebin:$BASE_PATH" \
+  path_without_grok=$(fm_test_base_path_sans "$BASE_PATH" grok) || fail "could not isolate Grok from the test PATH"
+  line=$(env "PATH=$fakebin:$path_without_grok" \
     "FM_FAKE_QUOTA_LOG=$case_dir/quota.log" \
     "$SCRIPT" grok </dev/null 2>/dev/null) || rc=$?
   expect_code 0 "$rc" "an absent vendor CLI is a fact, not a usage error"
