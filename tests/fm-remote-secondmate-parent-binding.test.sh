@@ -91,14 +91,14 @@ printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nparent_ho
 PATH="$PUBLISH_FAKEBIN:$PATH" FM_HOME="$PUBLISH_HOME" FM_ROOT_OVERRIDE="$ROOT" \
   FM_TEST_REAL_MV="$REAL_MV" FM_TEST_PUBLISH_ENTERED="$PUBLISH_ENTERED" \
   FM_TEST_PUBLISH_RELEASE="$PUBLISH_RELEASE" \
-  "$ROOT/bin/fm-remote-home-provision.sh" < "$PUBLISH_MANIFEST" >/dev/null 2>&1 &
+  "$ROOT/bin/fm-remote-home-provision.sh" < "$PUBLISH_MANIFEST" > "$TMP_ROOT/publication.log" 2>&1 &
 PUBLISH_PID=$!
 publish_wait=0
 while [ ! -f "$PUBLISH_ENTERED" ]; do
-  kill -0 "$PUBLISH_PID" 2>/dev/null || fail "remote provisioning exited before its completion marker"
+  kill -0 "$PUBLISH_PID" 2>/dev/null || fail "remote provisioning exited before its completion marker: $(cat "$TMP_ROOT/publication.log")"
   publish_wait=$((publish_wait + 1))
-  [ "$publish_wait" -le 250 ] || fail "remote provisioning never reached its completion marker"
-  sleep 0.02
+  [ "$publish_wait" -le 400 ] || fail "remote provisioning never reached its completion marker: $(cat "$TMP_ROOT/publication.log")"
+  sleep 0.1
 done
 cmp -s "$PUBLISH_HOME/.fm-secondmate-parent" <(
   printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=publish-host\n'

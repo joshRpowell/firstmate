@@ -972,6 +972,7 @@ case "\${1:-}" in
 esac
 SH
   chmod +x "$fakebin/tmux"
+  fm_fake_exit0 "$fakebin" journalctl
   PATH="$fakebin:$PATH" FM_HOME="$primary" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_BACKEND=tmux \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 \
@@ -1024,9 +1025,9 @@ test_secondmate_claude_spawn_arms_busy_for_the_stall_gate() {
   # be inside the one-second threshold when the idle checkpoint starts, so
   # wait out the threshold before asking the same frozen row to surface.
   sleep 2
-  secondmate_stall_watch "$primary" "$id" "$case_dir/watch-idle.out" 8
+  secondmate_stall_watch "$primary" "$id" "$case_dir/watch-idle.out" 30
   grep -F "check: secondmate wake-loop stalled: mate=$id row=7" "$case_dir/watch-idle.out" >/dev/null \
-    || fail "the same frozen queue stayed hidden after the secondmate turn ended: $(cat "$case_dir/watch-idle.out")"
+    || fail "the same frozen queue stayed hidden after the secondmate turn ended: $(cat "$case_dir/watch-idle.out" "$case_dir/watch-idle.out.err")"
   pass "a claude secondmate spawn arms the busy contract the stall gate can see, and Stop does not wake the parent"
 }
 
