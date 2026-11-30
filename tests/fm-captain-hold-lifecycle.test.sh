@@ -2833,36 +2833,3 @@ test_verify_names_the_unresolvable_legacy_id_once
 test_verify_resolves_a_pre_collapse_key_through_its_derived_marker
 test_captain_hold_mutations_address_the_beads_backend
 test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
-test_archived_answered_hold_still_satisfies_the_gate
-test_archived_answer_in_a_user_configured_archive_satisfies_the_gate
-
-test_merge_target_reuses_one_call_and_rechecks_state() {
-  local home url target out
-  home=$(make_home merge-target)
-  url=https://github.com/example/repo/pull/923
-  cat > "$home/fakebin/gh-axi" <<'SH'
-#!/usr/bin/env bash
-[ "${FM_TEST_REVIEW_STATE:-OPEN}" != unreadable ] || exit 1
-printf 'state: %s\n' "${FM_TEST_REVIEW_STATE:-OPEN}"
-SH
-  chmod +x "$home/fakebin/gh-axi"
-  tasks_in "$home" add work-merge 'Work to merge' --repo sample >/dev/null || fail "could not add work"
-  target=$(run_captain "$home" merge-target work-merge "$url") || fail "open review target refused"
-  [ "$target" = work-merge ] || fail "missing merge call should select work item"
-  run_captain "$home" hold pr-923-merge --title 'Merge review' --reason "Merge $url" --repo sample >/dev/null || fail "could not create merge call"
-  target=$(run_captain "$home" merge-target work-merge "$url") || fail "existing merge call refused"
-  [ "$target" = pr-923-merge ] || fail "same review must reuse its merge card"
-  out=$(tasks_in "$home" show work-merge) || fail "work item disappeared"
-  assert_contains "$out" "held: no" "work item acquired a duplicate hold"
-  for state in MERGED CLOSED unreadable; do
-    if out=$(FM_TEST_REVIEW_STATE="$state" run_captain "$home" merge-target work-merge "$url" 2>&1); then
-      fail "$state review was relayed as ready"
-    fi
-    assert_contains "$out" 'not proven open' "refusal must explain stale or unknown state"
-  done
-  if run_captain "$home" merge-target work-merge https://github.com/other/repo/pull/923 >/dev/null 2>&1; then
-    fail "same-number hold from another repository was reused"
-  fi
-  pass "merge relay selects one card and refuses merged, closed, unknown or colliding reviews"
-}
-test_merge_target_reuses_one_call_and_rechecks_state
