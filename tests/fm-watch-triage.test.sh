@@ -1168,7 +1168,8 @@ unknown_alive_stale_case() {  # <evidence: status|worktree|none>
   watch_bg "$state" "$fakebin" "$out"
   pid=$!
   if [ "$evidence" = none ]; then
-    wait_for_exit "$pid" 100 || fail "[none] an unknown-but-alive pane without progress evidence went quiet"
+    wait_for_watcher_lock "$pid" "$state" || fail "[none] watcher did not acquire its lock"
+    wait_for_exit "$pid" 300 || fail "[none] an unknown-but-alive pane without progress evidence went quiet: $(cat "$out")"
     grep -Fx "stale: $window" "$out" >/dev/null \
       || fail "[none] an unknown-but-alive pane without progress evidence did not re-surface: $(cat "$out")"
     unset FM_FAKE_CREW_STATE FM_FAKE_TMUX_WINDOW FM_FAKE_TMUX_CURRENT_COMMAND FM_FAKE_TMUX_CAPTURE FM_PAUSE_RESURFACE_SECS

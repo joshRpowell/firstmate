@@ -236,7 +236,7 @@ test_remote_seeded_home_keeps_the_default_pool() {
     || fail "a remote-seeded home, the root of its own machine, left the default pool: $(cat "$case_dir/treehouse.log")"
   [ ! -e "$mate/state/treehouse" ] || fail "a remote-seeded home created a home-scoped pool root"
   [ "$status" -ne 0 ] || fail "the shared default slot here belongs to another clone and must still be refused"
-  assert_contains "$out" "not a worktree of project" \
+  assert_contains "$out" "not a worktree of the spawning project" \
     "a slot of another clone was not refused by the worktree-of-project check"
   pass "a remote-seeded home keeps the default pool and the worktree-of-project check stays intact"
 }

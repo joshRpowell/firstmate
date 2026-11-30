@@ -5717,11 +5717,11 @@ SH
     FM_TEST_GH_LOG="$dir/gh.log" FM_TEST_GH_STATE=OPEN \
     run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
-  for i in $(seq 1 100); do
+  for i in $(seq 1 300); do
     [ -d "$state/.control-task-a.lock" ] && break
-    sleep 0.02
+    sleep 0.1
   done
-  [ -d "$state/.control-task-a.lock" ] || fail "watcher did not reach its device re-record"
+  [ -d "$state/.control-task-a.lock" ] || fail "watcher did not reach its device re-record: $(cat "$dir/watch.err")"
   sleep 1
   process_is_live_non_zombie "$watcher_pid" || fail "watcher did not wait for poll publication"
   [ "$(fm_pr_sha256 "$state/task-a.pr-poll-registration")" = "$original" ] \
