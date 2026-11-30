@@ -486,9 +486,10 @@ case "${rargs[1]:-}" in
     case "${FM_FAKE_SSH_MODE:-ok}" in
       slow-relaunch)
         : > "$FM_FAKE_DIR/remote-relaunch-start"
-        if [ -e "$FM_FAKE_DIR/wait-for-local-relaunch" ]; then
+        if [ -f "$FM_FAKE_DIR/relaunch-release-path" ]; then
+          read -r release < "$FM_FAKE_DIR/relaunch-release-path"
           for (( i=0; i<300; i++ )); do
-            [ ! -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || break
+            [ ! -e "$release" ] || break
             /bin/sleep 0.1
           done
         else
@@ -760,7 +761,7 @@ test_relaunches_do_not_block_persist_polling() {
   local dir out rc
   dir=$(new_case relaunch-polling)
   setup_remote_case "$dir" sm1 slow-relaunch
-  : > "$dir/fake/wait-for-local-relaunch"
+  printf '%s\n' "$dir/fake/local-relaunch-during-remote" > "$dir/fake/relaunch-release-path"
   add_local_mate "$dir" sm2
   printf -- '- sm2 - local domain (home: %s; scope: things; projects: p; added 2026-09-03)\n' \
     "$dir/sm2-home" >> "$dir/home/data/secondmates.md"
@@ -782,9 +783,11 @@ test_relaunches_do_not_block_persist_polling() {
 
 # --- T13: a worker that cannot publish its result cannot hang the pass -------
 test_unpublished_worker_result_is_accounted_for() {
-  local dir out rc_file driver i result_dir
+  local dir out rc_file driver i result_dir release
   dir=$(new_case worker-result)
   setup_remote_case "$dir" sm1 slow-relaunch
+  release="$dir/fake/worker-result-release"
+  printf '%s\n' "$release" > "$dir/fake/relaunch-release-path"
   export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm1.status"
   out="$dir/restart.out"
   rc_file="$dir/restart.rc"
@@ -793,17 +796,22 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  while [ "$i" -lt 400 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
-    /bin/sleep 0.01
+    /bin/sleep 0.1
     i=$((i + 1))
   done
-  [ -n "$result_dir" ] || { kill "$driver" 2>/dev/null || true; fail "restart result directory never appeared"; }
+  if [ -z "$result_dir" ] || [ ! -e "$dir/fake/remote-relaunch-start" ]; then
+    : > "$release"
+    kill "$driver" 2>/dev/null || true
+    fail "restart never reached the held result publication: $(cat "$out")"
+  fi
   rm -rf -- "$result_dir"
+  : > "$release"
   i=0
   while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 400 ]; do
-    /bin/sleep 0.01
+    /bin/sleep 0.1
     i=$((i + 1))
   done
   if kill -0 "$driver" 2>/dev/null; then
