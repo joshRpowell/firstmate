@@ -115,6 +115,8 @@ exit 1
 SH
   chmod +x "$fakebin/tmux"
   make_fake_crew_state "$fakebin" >/dev/null
+  # Focused OOM tests can replace this stub with their own journal records.
+  fm_fake_exit0 "$fakebin" journalctl
   printf '%s\n' "$dir"
 }
 
