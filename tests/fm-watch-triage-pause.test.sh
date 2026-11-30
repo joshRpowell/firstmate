@@ -650,8 +650,8 @@ make_hold_home() {  # <name> <status-line> <hold|nohold>
 
 # Launch one watcher against a hold fixture, armed the way parked_watch_round
 # arms one, plus the home the backlog read resolves against. The crew reads
-# stopped: a delivered worker's agent has exited, and that is the population
-# whose alarm the call must bound. The pid lands in HOLD_WATCH_PID rather than on
+# stopped: a held worker's agent has exited, and that is the population whose
+# alarm the call must bound. The pid lands in HOLD_WATCH_PID rather than on
 # stdout: a command substitution would background the watcher inside a subshell,
 # leaving the caller unable to wait on or reap its own watcher.
 HOLD_WATCH_PID=
@@ -704,16 +704,15 @@ hold_stale_wakes() {  # <state>
     "$1/.wake-queue" 2>/dev/null || echo 0
 }
 
-# Both status lines a held task really carries: the delivery that routes through
-# the captain-relevant stale branch, and a worker line that routes through the
-# inconclusive one. The hold is invisible to the status line in both, so both
-# branches had the same blindness and both are covered.
+# An unfinished held task may have a blocker in the captain-relevant stale
+# branch or a worker line in the inconclusive branch. Completed held deliveries
+# stay silent from first sight, as covered by fm-watch-triage-wedge-defer.test.sh.
 test_open_captain_call_bounds_stale_churn() {
   local spec name line dir state out capture throttle wakes
   command -v tasks-axi >/dev/null 2>&1 \
     || fail "tasks-axi is required (captain-hold stale bound)"
   for spec in \
-    'held-delivery|done: PR https://example.invalid/pull/1 checks green' \
+    'held-blocker|blocked: cannot reach the release host' \
     'held-worker-line|working: still tidying the branch'
   do
     name=${spec%%|*}; line=${spec#*|}
@@ -790,7 +789,7 @@ test_failed_wake_append_does_not_arm_the_captain_hold_throttle() {
   local dir state out capture wakes rc
   command -v tasks-axi >/dev/null 2>&1 \
     || fail "tasks-axi is required (failed wake append)"
-  dir=$(make_hold_home append-failure 'done: PR https://example.invalid/pull/1 checks green' hold) \
+  dir=$(make_hold_home append-failure 'blocked: cannot reach the release host' hold) \
     || fail "could not build a captain-held backlog fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
 
@@ -831,7 +830,7 @@ test_reheld_captain_call_starts_its_own_resurface_window() {
   local dir state out capture wakes
   command -v tasks-axi >/dev/null 2>&1 \
     || fail "tasks-axi is required (re-held captain call)"
-  dir=$(make_hold_home reheld-call 'done: PR https://example.invalid/pull/1 checks green' hold) \
+  dir=$(make_hold_home reheld-call 'blocked: cannot reach the release host' hold) \
     || fail "could not build a captain-held backlog fixture"
   state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
 
@@ -1267,18 +1266,18 @@ test_backlog_hold_never_rechecked_while_away_record_exists() {
   local dir out capture wakes
   command -v tasks-axi >/dev/null 2>&1 \
     || { echo "skip: tasks-axi not found (away-record backlog hold)"; return 0; }
-  dir=$(make_hold_home away-record-backlog-hold 'done: PR https://example.test/pr/9 checks green' hold) \
+  dir=$(make_hold_home away-record-backlog-hold 'blocked: cannot reach the release host' hold) \
     || fail "could not build the backlog-hold fixture"
   out="$dir/watch.out"; capture="$dir/pane.txt"
   write_away_record "$dir/state"
   # Without the record the FIRST sight of a held delivery alarms
   # (test_stale_churn_without_a_captain_call_still_alarms and its siblings). With
   # it, even the first sight and every later hash are absorbed.
-  hold_watch_churn "$dir" "$out" "$capture" 'held delivery, pane tick' 3 \
-    || fail "watcher exited while churning a backlog-held delivery under the away-posture record: $(cat "$out")"
+  hold_watch_churn "$dir" "$out" "$capture" 'held work, pane tick' 3 \
+    || fail "watcher exited while churning backlog-held work under the away-posture record: $(cat "$out")"
   wakes=$(hold_stale_wakes "$dir/state")
-  [ "$wakes" -eq 0 ] || fail "a backlog-held delivery was rechecked $wakes time(s) while the away-posture record exists"
-  pass "a delivery the captain already holds is never rechecked while the away-posture record exists"
+  [ "$wakes" -eq 0 ] || fail "backlog-held work was rechecked $wakes time(s) while the away-posture record exists"
+  pass "work the captain already holds is never rechecked while the away-posture record exists"
 }
 
 test_afk_one_shot_never_hands_off_captain_held_under_away_record() {
