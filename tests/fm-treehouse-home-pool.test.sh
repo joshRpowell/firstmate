@@ -35,11 +35,13 @@ make_homes() {
   CASE_DIR=$(CDPATH='' cd -- "$case_dir" && pwd -P)
 }
 
-# home_root <home> [user-home]: the user home defaults to the one
-# fm_test_run_spawn gives that home's spawns.
+# home_root <home> [user-home]: fixture spawns inherit the private Treehouse
+# root from tests/lib.sh. A supplied user home exercises Treehouse's default.
 home_root() {
-  mkdir -p "${2:-$1/user-home}"
-  HOME=${2:-$1/user-home} TREEHOUSE_ROOT='' FM_HOME=$1 bash -c '. "$1"; fm_treehouse_spawn_root "$2"' _ \
+  local home=$1 user_home=${2:-$1/user-home} pool_root=${TREEHOUSE_ROOT:-}
+  [ "$#" -lt 2 ] || pool_root=
+  mkdir -p "$user_home"
+  HOME="$user_home" TREEHOUSE_ROOT="$pool_root" FM_HOME="$home" bash -c '. "$1"; fm_treehouse_spawn_root "$2"' _ \
     "$ROOT/bin/fm-wake-lib.sh" "$1"
 }
 
@@ -72,8 +74,8 @@ test_secondmate_home_gets_its_own_pool() {
   make_homes mate-own
   root=$(home_root "$CASE_DIR/mate") || fail "the secondmate home's Treehouse root did not resolve"
   case "$root" in
-    "$CASE_DIR/mate/user-home/.treehouse/fm-secondmate/"?*) ;;
-    *) fail "a secondmate home must allocate from its own root under ~/.treehouse/fm-secondmate: $root" ;;
+    "$TREEHOUSE_ROOT/fm-secondmate/"?*) ;;
+    *) fail "a secondmate home must allocate from its own root under the private Treehouse root: $root" ;;
   esac
   git -C "$CASE_DIR/mate/projects/proj" worktree add -q --detach "$CASE_DIR/mate-slot" HEAD
   out=$(spawn_in "$CASE_DIR/mate" "$CASE_DIR/mate-slot" mate-own-r1)
