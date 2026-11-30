@@ -638,7 +638,9 @@ function dispatch(message, projects, heartbeat, eligible) {
   return offer;
 }
 async function settle(predicate, label) {
-  for (let i = 0; i < 250; i += 1) {
+  // The branch driver calls real shell helpers, which can take several
+  // seconds to start and publish their results on a loaded test host.
+  for (let i = 0; i < 1500; i += 1) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
