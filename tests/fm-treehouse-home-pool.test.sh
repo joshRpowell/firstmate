@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for per-home Treehouse pools (fm_treehouse_home_root).
+# Regression tests for per-home Treehouse pools (fm_treehouse_spawn_root).
 #
 # Treehouse names a pool by clone basename plus a hash of the origin URL, so a
 # secondmate home's clone of a project the main home also clones would draw
@@ -39,7 +39,7 @@ make_homes() {
 # fm_test_run_spawn gives that home's spawns.
 home_root() {
   mkdir -p "${2:-$1/user-home}"
-  HOME=${2:-$1/user-home} FM_HOME=$1 bash -c '. "$1"; fm_treehouse_home_root "$2"' _ \
+  HOME=${2:-$1/user-home} TREEHOUSE_ROOT='' FM_HOME=$1 bash -c '. "$1"; fm_treehouse_spawn_root "$2"' _ \
     "$ROOT/bin/fm-wake-lib.sh" "$1"
 }
 
@@ -72,14 +72,14 @@ test_secondmate_home_gets_its_own_pool() {
   make_homes mate-own
   root=$(home_root "$CASE_DIR/mate") || fail "the secondmate home's Treehouse root did not resolve"
   case "$root" in
-    "$CASE_DIR/mate/user-home/.treehouse-homes/"?*) ;;
-    *) fail "a secondmate home must allocate from its own root under ~/.treehouse-homes: $root" ;;
+    "$CASE_DIR/mate/user-home/.treehouse/fm-secondmate/"?*) ;;
+    *) fail "a secondmate home must allocate from its own root under ~/.treehouse/fm-secondmate: $root" ;;
   esac
   git -C "$CASE_DIR/mate/projects/proj" worktree add -q --detach "$CASE_DIR/mate-slot" HEAD
   out=$(spawn_in "$CASE_DIR/mate" "$CASE_DIR/mate-slot" mate-own-r1)
   status=$?
   expect_code 0 "$status" "the secondmate home spawn should launch"$'\n'"$out"
-  grep -Fx -- "treehouse get --root '$root'" "$CASE_DIR/pane-mate-own-r1.log" >/dev/null ||
+  grep -Fx -- "treehouse --root '$root' get" "$CASE_DIR/pane-mate-own-r1.log" >/dev/null ||
     fail "the secondmate home spawn did not allocate from its own Treehouse root"
   assert_grep "worktree=$CASE_DIR/mate-slot" "$CASE_DIR/mate/state/mate-own-r1.meta" \
     "the secondmate home spawn did not publish its own clone's worktree"
@@ -112,8 +112,8 @@ test_secondmate_root_sits_outside_every_firstmate_home() {
   done
   root=$(home_root "$CASE_DIR/mate" "$user_home") || fail "the secondmate home's Treehouse root did not resolve"
   case "$root" in
-    "$user_home/.treehouse-homes/"?*) ;;
-    *) fail "the secondmate Treehouse root is not under the user's ~/.treehouse-homes: $root" ;;
+    "$user_home/.treehouse/fm-secondmate/"?*) ;;
+    *) fail "the secondmate Treehouse root is not under the user's ~/.treehouse/fm-secondmate: $root" ;;
   esac
   case "$root/" in
     "$CASE_DIR/main/"*|"$CASE_DIR/mate/"*) fail "the secondmate Treehouse root sits inside a firstmate home: $root" ;;
@@ -143,7 +143,7 @@ common_dir() {  # <path>
 
 slot_status() {  # <project> <slot> [root]
   local project=$1 slot=$2 root=${3:-}
-  (cd "$project" && TREEHOUSE_ROOT='' treehouse status --json ${root:+--root "$root"} 2>/dev/null) |
+  (cd "$project" && TREEHOUSE_ROOT='' treehouse ${root:+--root "$root"} status --json 2>/dev/null) |
     jq -r --arg p "$slot" '.[] | select(.path == $p) | .status'
 }
 
@@ -163,11 +163,11 @@ test_real_treehouse_pools_and_teardown_stay_per_home() {
     HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --lease --no-fetch 2>/dev/null) ||
     fail "the main home could not lease from the default pool"
   mate_slot=$(cd "$CASE_DIR/mate/projects/proj" &&
-    HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --root "$root" --lease --no-fetch 2>/dev/null) ||
+    HOME="$user_home" TREEHOUSE_ROOT='' treehouse --root "$root" get --lease --no-fetch 2>/dev/null) ||
     fail "the secondmate home could not lease from its own pool"
   # A slot allocated under the earlier in-home root must still return to its pool.
   legacy_slot=$(cd "$CASE_DIR/mate/projects/proj" &&
-    HOME="$user_home" TREEHOUSE_ROOT='' treehouse get --root "$legacy_root" --lease --no-fetch 2>/dev/null) ||
+    HOME="$user_home" TREEHOUSE_ROOT='' treehouse --root "$legacy_root" get --lease --no-fetch 2>/dev/null) ||
     fail "the secondmate home could not lease from the earlier in-home pool"
   case "$legacy_slot" in "$legacy_root/"*) ;; *) fail "legacy slot left the in-home root: $legacy_slot" ;; esac
   case "$main_slot" in "$user_home/.treehouse/"*) ;; *) fail "main slot left the default pool: $main_slot" ;; esac

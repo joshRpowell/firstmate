@@ -88,6 +88,10 @@
 # that key; the keyed-answer intake feeds nothing for it, and firstmate routes it
 # to bin/fm-standing-calls.sh in the owning home on the board wake.
 #
+# A Charted Next row's `title` and `reason` are the full, untruncated text -
+# the composer fills them from the snapshot's `--fields gate-text` columns -
+# and the template wraps them rather than clipping either one.
+#
 # The board path is stable - $FM_HOME/.lavish/bearings-board.html - so a
 # re-invocation rebuilds the same file in place, which keeps the same Lavish
 # session URL and the same canonical process-event source id. Injection escapes
