@@ -1,0 +1,10 @@
+ok - fm-merge-word records a word only for the task's own open, not-red pull request
+ok - fm-merge-word waits while checks run and accepts a green rebase of the approved head
+ok - fm-merge-word lapses when the approved edit moves to another position
+ok - fm-merge-word refuses to record a word when no SHA-256 tool works
+ok - fm-merge-word clear waits for the task control lock unless its caller holds it
+ok - fm-merge-word arms and retires the watch for a 64-character task id
+ok - fm-merge-word lapses for good on a red result, new content, or a closed pull request
+ok - fm-merge-word waits through a cancelled run that has a queued re-run
+ok - fm-merge-word keeps the word through a transient read failure and clears it on request
+ok - fm-merge-word wakes on a behind or conflicting pull request and keeps the word across a rebase-only update

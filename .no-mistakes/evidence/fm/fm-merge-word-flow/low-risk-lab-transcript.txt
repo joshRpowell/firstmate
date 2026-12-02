@@ -1,0 +1,33 @@
+### S6: project opt-in to low-risk classes
+$ fm-project-mode.sh --low-risk alpha
+docs-only,test-only
+exit=0
+$ fm-project-mode.sh alpha
+no-mistakes off
+exit=0
+$ fm-project-mode.sh --low-risk beta
+none
+exit=0
+$ fm-project-mode.sh beta
+direct-PR on
+exit=0
+$ fm-project-mode.sh --low-risk gamma
+refused: unknown low-risk class "bogus" in "low-risk=docs-only,bogus" registered for gamma in /tmp/fm-lab.dBYuCc/data/projects.md; the accepted classes are test-only, check-only, and docs-only; correct the registry entry
+exit=3
+$ fm-project-mode.sh gamma
+no-mistakes off
+exit=0
+
+### S7: classifier on synthetic forge file lists (docs-only,test-only,check-only opted in)
+[{"status":"modified","filename":"docs/guide.md"}]                     -> docs-only 
+[{"status":"added","filename":"tests/foo.test.sh"},{"status":"modified","filename":"src/a_test.go"}] -> test-only 
+[{"status":"modified","filename":".shellcheckrc"}]                     -> check-only 
+[{"status":"modified","filename":"docs/guide.md"},{"status":"modified","filename":"src/main.go"}] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":"api/spec/openapi.yaml"}]             -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":"api/openapi.spec.yaml"}]             -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":"docs/intro.mdx"}]                    -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":".pylintrc"}]                         -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":".rubocop.yml"}]                      -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":"AGENTS.md"}]                         -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"modified","filename":".buildkite/tests/pipeline.sh"}]      -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 
+[{"status":"renamed","filename":"docs/a.md","previous_filename":"src/a.go"}] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) 

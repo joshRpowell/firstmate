@@ -1,0 +1,66 @@
+### S2: record word while CI re-tests (pending), then ready waits, then fires after a rebase-only head change
+$ fm-merge-word.sh record task-w1 https://github.com/example/repo/pull/42
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+exit=0
+$ ls state/ (record + watch spec)
+  /tmp/fm-lab.dBYuCc/state:
+  procevent
+  task-w1.merge-word
+  task-w1.meta
+  when
+  
+  /tmp/fm-lab.dBYuCc/state/when:
+  when-merge-word-task-w1.spec
+  when-merge-word-task-w1.trust
+$ fm-merge-word.sh ready task-w1   # CI still running
+exit=1
+$ (head rebased to B, same content, CI green) fm-merge-word.sh ready task-w1
+exit=0
+$ fm-merge-word.sh verify task-w1 URL B
+exit=0
+
+### S3 adversarial: BEHIND wakes firstmate (exit 4) and keeps the record; rearm works
+needs update: https://github.com/example/repo/pull/42 is BEHIND (MERGEABLE) at head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; update the branch, then run fm-merge-word.sh rearm task-w1
+exit=4
+fm-merge-word-v1
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+rearm exit=0
+lapsed: the merge word for https://github.com/example/repo/pull/42 no longer applies: check ci failed at head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+conflicting exit=2
+
+### S4 adversarial: edit moved to another hunk position -> word lapses (exit 2) and verify refuses
+lapsed: the merge word for https://github.com/example/repo/pull/42 no longer applies: check ci failed at head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+exit=2
+fm-merge-word-lapsed-v1
+the merge word for https://github.com/example/repo/pull/42 no longer applies: check ci failed at head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+fm-merge-word: no valid merge word is recorded for task task-w1
+verify exit=1
+
+### S5 adversarial: a settled red re-test lapses a fresh word
+retired: when-merge-word-task-w1
+retired: when-merge-word-task-w1
+clear exit=0
+record exit=0
+lapsed: the merge word for https://github.com/example/repo/pull/42 no longer applies: check ci failed at head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+exit=2
+$ record on a settled-red PR is refused:
+fm-merge-word: https://github.com/example/repo/pull/42 has failing checks at head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (ci); a settled red with no pending re-run needs a new merge word after its re-test; record again once a re-run is queued
+exit=1
+retired: when-merge-word-task-w1
+retired: when-merge-word-task-w1
+clear exit=0
+0
+### S3 (re-driven with a correct fixture): CONFLICTING wakes (exit 4), record kept
+record exit=0
+needs update: https://github.com/example/repo/pull/42 is DIRTY (CONFLICTING) at head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; update the branch, then run fm-merge-word.sh rearm task-w1
+conflicting exit=4
+fm-merge-word-v1
+### S4 (re-driven): rebase head C moves the edit to line 9 -> lapse (exit 2), verify refuses
+lapsed: the merge word for https://github.com/example/repo/pull/42 no longer applies: head cccccccccccccccccccccccccccccccccccccccc changes content beyond a rebase of approved head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+exit=2
+fm-merge-word-lapsed-v1
+fm-merge-word: no valid merge word is recorded for task task-w1
+verify exit=1
+retired: when-merge-word-task-w1
+retired: when-merge-word-task-w1
+clear exit=0
