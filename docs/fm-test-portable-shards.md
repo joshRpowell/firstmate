@@ -22,6 +22,7 @@ A timed-out shard may upload no artifact, so a complete green run is what keeps 
 
 The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
 Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
+The 2026-12-02 `tests/fm-reboot-recovery.test.sh` serial hint is likewise a provisional local measurement of 4183 ms, the slowest of three successful `bin/fm-test-run.sh tests/fm-reboot-recovery.test.sh` samples (2852-4183 ms) on a Linux x86_64 host, and is replaced the same way.
 
 The retained local suites carry provisional Linux measurements from the 2026-10-30 complete non-Herdr regression through `bin/fm-test-run.sh`: `tests/fm-captain-hold-annotations.test.sh` (36419 ms), `tests/fm-scratch.test.sh` (677 ms), `tests/fm-spawn-env.test.sh` (20649 ms), `tests/fm-standing-calls.test.sh` (3375 ms), and `tests/fm-treehouse-home-pool.test.sh` (11914 ms).
 Replace these local hints with Ubuntu timing-artifact maxima at the next CI refresh.

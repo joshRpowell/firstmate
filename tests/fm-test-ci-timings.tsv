@@ -221,6 +221,7 @@ tests/fm-quota-array-dispatch-live-e2e.test.sh	186
 tests/fm-quota-choose.test.sh	2966
 tests/fm-read-repetition-live.test.sh	1356
 tests/fm-read-repetition.test.sh	593
+tests/fm-reboot-recovery.test.sh	4183
 tests/fm-record-export-remote-home.test.sh	3914
 tests/fm-record-export.test.sh	16086
 tests/fm-remote-backlog-handoff.test.sh	110303

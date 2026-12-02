@@ -215,6 +215,11 @@
 #                          budget and is parked until a probe reads it live
 #                          again (FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS and
 #                          FM_SECONDMATE_LIVENESS_WINDOW_SECS)
+#   check: reboot recovery: recovered <n>, resumed <m> (<ids>), skipped <k> (<id>: <reason>; ...)
+#                          the first watcher after a host reboot relaunched
+#                          this home's dead, non-terminal direct reports;
+#                          bin/fm-reboot-recovery.sh owns the boot gate, which
+#                          reports it skips, and the one durable row per boot
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
@@ -4230,6 +4235,8 @@ fi
 # re-derives current state from the owning home anyway, while beacon freshness
 # is what the whole supervision chain rests on.
 HOME_SUMMARY_PID=
+# Set once this watcher process has run bin/fm-reboot-recovery.sh's sweep.
+REBOOT_RECOVERY_CHECKED=0
 home_summary_refresh_detached() {
   if [ -n "$HOME_SUMMARY_PID" ]; then
     if kill -0 "$HOME_SUMMARY_PID" 2>/dev/null; then
@@ -4386,6 +4393,24 @@ while :; do
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watcher_beat_touch
+
+  # Post-reboot recovery, once per watcher process: the first watcher a home
+  # starts after the host boot identity changed relaunches this home's dead,
+  # non-terminal direct reports and queues one summary row
+  # (bin/fm-reboot-recovery.sh owns the gate, the sweep, and the row). Every
+  # later start in the same boot is that script's fast no-op. It runs ahead of
+  # the worker health check so a reboot's dead reports are relaunched before
+  # that check could report each one as an exited worker.
+  if [ "$REBOOT_RECOVERY_CHECKED" -eq 0 ]; then
+    REBOOT_RECOVERY_CHECKED=1
+    watcher_checkpoint
+    if reboot_recovery_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-reboot-recovery.sh" sweep --beat "$STATE/.last-watcher-beat" 2>/dev/null); then
+      [ -z "$reboot_recovery_out" ] || wake "$reboot_recovery_out"
+    else
+      triage_log "reboot recovery sweep failed; the next watcher start retries it"
+    fi
+  fi
 
   # Run before signal and stale handling so a noisy task cannot starve the
   # fixed-cadence heartbeat checks.

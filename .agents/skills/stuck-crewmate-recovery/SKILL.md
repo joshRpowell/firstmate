@@ -1,7 +1,7 @@
 ---
 name: stuck-crewmate-recovery
 description: >-
-  Load on a worker agent exited check wake, when the session-start digest reports an ordinary direct report's endpoint dead or its metadata has no window, after a stale wake, looping pane, repeated confusion, an answered-by-brief question, an unresponsive crewmate, or a failed steer, after observing a defeated Claude or Codex bypass, and when a live crewmate reports its no-mistakes pipeline dead, unreachable, or timed out.
+  Load on a worker agent exited check wake, when the session-start digest reports an ordinary direct report's endpoint dead or its metadata has no window, on a `check: reboot recovery` wake, after a stale wake, looping pane, repeated confusion, an answered-by-brief question, an unresponsive crewmate, or a failed steer, after observing a defeated Claude or Codex bypass, and when a live crewmate reports its no-mistakes pipeline dead, unreachable, or timed out.
 user-invocable: false
 metadata:
   internal: true
@@ -31,6 +31,7 @@ A `backend=t3code` worker already runs at T3's `full-access` runtime mode, so th
 ## Reconcile a dead ordinary direct report
 
 This procedure covers ordinary `kind=ship` and `kind=scout` direct reports.
+A `check: reboot recovery` wake means the first watcher after a host reboot already relaunched the reports it names as resumed ([`bin/fm-reboot-recovery.sh`](../../../bin/fm-reboot-recovery.sh) owns which it skips); confirm those are processing their instructions, and reconcile each skipped report through this procedure or its own lifecycle rather than relaunching a resumed one again.
 Load `secondmate-provisioning` instead for `kind=secondmate` recovery.
 
 For a REMOTE secondmate, `fm-crew-state` and `fm-peek` read the actual remote endpoint over `fm-on.sh`, and `fm-send` reports a delivered-with-pending-confirmation steer as delivered (their headers own the contracts); an `unknown-remote` read or unreachable-host failure means the remote state could not be read, never that the mate is dead or the send failed.
