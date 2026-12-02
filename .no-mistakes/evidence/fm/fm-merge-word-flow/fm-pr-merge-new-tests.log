@@ -1,0 +1,5 @@
+ok - fm-pr-merge reads a plan-gated 403 on branch rules as no merge queue, not unreadable
+ok - away merge proceeds on a plan-gated 403 because that repository cannot have a merge queue
+ok - fm-pr-merge accepts one --allow-red per red check, records each, and refuses a stale waiver
+ok - fm-pr-merge --low-risk merges only a green diff wholly inside one opted-in class and tags it
+ok - fm-pr-merge --merge-word lands only a head the recorded word covers and spends the word

@@ -1,0 +1,37 @@
+ok - fm-pr-merge reads a plan-gated 403 on branch rules as no merge queue, not unreadable
+ok - away merge proceeds on a plan-gated 403 because that repository cannot have a merge queue
+### record while re-testing
+adadadadadadadadadadadadadadadadadadadad
+record exit=0
+### ready while re-testing
+ready exit=1 (1 = wait)
+watch source id: when-merge-word-task-x1
+### start the real when-runner (interval 60s, stable 2)
+### CI turns green (05:34:33)
+### runner finished (05:36:23) rc=0
+when: when-merge-word-task-x1
+status: fired
+detail: the condition held and the action exited 0
+condition_polls: 3
+action_exit: 0
+output:
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+armed: state/task-x1.check.sh
+verified: https://github.com/example/repo/pull/84 is open and mergeable, with every unwaived required check reported and every unwaived check green at head adadadadadadadadadadadadadadadadadadadad
+verified: https://github.com/example/repo/pull/84 is merged (state=MERGED, merged=true, isInMergeQueue=false)
+### gh merge calls:
+pr merge 84 --repo example/repo --match-head-commit adadadadadadadadadadadadadadadadadadadad --squash
+### wake queue:
+1796207782	1	check	merged-task-x1-https://github.com/example/repo/pull/84	check: merge landed: task-x1 https://github.com/example/repo/pull/84 merge-word
+### when outcome docs:
+when-merge-word-task-x1.fired
+when-merge-word-task-x1.spec
+when-merge-word-task-x1.trust
+### record spent? 
+ls: cannot access '/tmp/fm-pr-merge-tests.Pk5QYc/e2e-merge-word/state/task-x1.merge-word': No such file or directory

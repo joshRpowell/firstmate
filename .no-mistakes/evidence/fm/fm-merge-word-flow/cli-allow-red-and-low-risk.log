@@ -1,0 +1,90 @@
+===== Item 4(a): two red checks, both waived explicitly =====
+--- one waiver only (lint): must refuse, e2e still red
+armed: state/task-x1.check.sh
+error: refusing to merge https://github.com/example/repo/pull/85
+  - check 'e2e' is not green
+error: these checks are not green: e2e
+exit=1
+0
+--- both waivers (--allow-red lint --allow-red e2e): must merge
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+armed: state/task-x1.check.sh
+verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+verified: red checks waived by --allow-red at head afafafafafafafafafafafafafafafafafafafaf: lint, e2e
+verified: https://github.com/example/repo/pull/85 is merged (state=MERGED, merged=true, isInMergeQueue=false)
+exit=0
+pr merge 85 --repo example/repo --match-head-commit afafafafafafafafafafafafafafafafafafafaf --squash
+merge_waived_red=lint
+merge_waived_red=e2e
+
+===== Item 5: standing low-risk word =====
+--- [docs-ok] registry 'low-risk=docs-only' files: docs/guide.md
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    verified: every change at head afafafafafafafafafafafafafafafafafafafaf is docs-only, an opted-in low-risk class
+    verified: https://github.com/example/repo/pull/85 is merged (state=MERGED, merged=true, isInMergeQueue=false)
+    exit=0 merges=1
+    wake: 1796207858	1	check	merged-task-x1-https://github.com/example/repo/pull/85	check: merge landed: task-x1 https://github.com/example/repo/pull/85 low-risk:docs-only
+    authority: low-risk:docs-only
+--- [tests-ok] registry 'low-risk=test-only,docs-only' files: src/foo_test.go,tests/helper.py
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    verified: every change at head afafafafafafafafafafafafafafafafafafafaf is test-only, an opted-in low-risk class
+    verified: https://github.com/example/repo/pull/85 is merged (state=MERGED, merged=true, isInMergeQueue=false)
+    exit=0 merges=1
+    wake: 1796207865	1	check	merged-task-x1-https://github.com/example/repo/pull/85	check: merge landed: task-x1 https://github.com/example/repo/pull/85 low-risk:test-only
+    authority: low-risk:test-only
+--- [no-optin] registry '' files: docs/guide.md
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85: project widget opts in no low-risk class; nothing was merged
+    exit=1 merges=0
+--- [mdx-refused] registry 'low-risk=docs-only' files: docs/intro.mdx
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85 at head afafafafafafafafafafafafafafafafafafafaf: the diff is not entirely inside an opted-in low-risk class (docs-only); nothing was merged
+    exit=1 merges=0
+--- [openapi-refused] registry 'low-risk=test-only' files: api/spec/openapi.yaml
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85 at head afafafafafafafafafafafafafafafafafafafaf: the diff is not entirely inside an opted-in low-risk class (test-only); nothing was merged
+    exit=1 merges=0
+--- [specjson-refused] registry 'low-risk=test-only' files: schemas/user.spec.json
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85 at head afafafafafafafafafafafafafafafafafafafaf: the diff is not entirely inside an opted-in low-risk class (test-only); nothing was merged
+    exit=1 merges=0
+--- [dotdir-refused] registry 'low-risk=test-only' files: .buildkite/tests/pipeline.sh
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85 at head afafafafafafafafafafafafafafafafafafafaf: the diff is not entirely inside an opted-in low-risk class (test-only); nothing was merged
+    exit=1 merges=0
+--- [code-refused] registry 'low-risk=docs-only,test-only,check-only' files: src/app.py
+    project-mode --low-risk => warn: project "/projects/widget" not in registry; defaulting to no-mistakes off
+none
+ (exit 0)
+    armed: state/task-x1.check.sh
+    verified: https://github.com/example/repo/pull/85 is open and mergeable, with every unwaived required check reported and every unwaived check green at head afafafafafafafafafafafafafafafafafafafaf
+    error: refusing a low-risk merge of https://github.com/example/repo/pull/85 at head afafafafafafafafafafafafafafafafafafafaf: the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only); nothing was merged
+    exit=1 merges=0

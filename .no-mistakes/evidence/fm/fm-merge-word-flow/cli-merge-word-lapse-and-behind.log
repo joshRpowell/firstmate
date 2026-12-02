@@ -1,0 +1,24 @@
+### record while re-testing
+adadadadadadadadadadadadadadadadadadadad
+exit=0
+### re-test settles RED
+--- ready poll 1
+lapsed: the merge word for https://github.com/example/repo/pull/84 no longer applies: check ci failed at head adadadadadadadadadadadadadadadadadadadad
+exit=2
+--- ready poll 2
+lapsed: the merge word for https://github.com/example/repo/pull/84 no longer applies: check ci failed at head adadadadadadadadadadadadadadadadadadadad
+exit=2
+--- ready poll 3
+lapsed: the merge word for https://github.com/example/repo/pull/84 no longer applies: check ci failed at head adadadadadadadadadadadadadadadadadadadad
+exit=2
+### land attempt after lapse (must not merge)
+fm-merge-word: no valid merge word is recorded for task task-x1
+exit=1
+merges=0
+### CI later green: word stays lapsed
+lapsed: the merge word for https://github.com/example/repo/pull/84 no longer applies: check ci failed at head adadadadadadadadadadadadadadadadadadadad
+exit=2
+### BEHIND case on a fresh word
+needs update: https://github.com/example/repo/pull/84 is BEHIND (MERGEABLE) at head adadadadadadadadadadadadadadadadadadadad; update the branch, then run fm-merge-word.sh rearm task-x1
+exit=4 (4 = wake firstmate to update the branch)
+/tmp/fm-pr-merge-tests.Vh1mUn/behind/state/task-x1.merge-word
