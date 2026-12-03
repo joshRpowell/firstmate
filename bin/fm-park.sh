@@ -8,6 +8,7 @@
 #   fm-park.sh park <task-id>
 #   fm-park.sh resume <task-id> --trigger <text>
 #   fm-park.sh land <task-id> [--if-eligible] [--detach]
+#   fm-park.sh land <task-id> --queue [--after-captain-tab]
 #   fm-park.sh tick
 #   fm-park.sh list
 #   fm-park.sh run <task-id> park|resume|land [<args>...]   (internal)
@@ -85,6 +86,12 @@
 # cleanup (land_eligible below: parked, or config/auto-land present). With
 # --detach it starts the land as a detached action (below), prints "automatic
 # cleanup started", and returns at once; with --queue it only saves the request.
+# --after-captain-tab marks that request wait=captain-tab: bin/fm-teardown.sh
+# queues it when it refused only because the task's Herdr pane is in the
+# captain's active tab, and the tick then starts that cleanup only once
+# fm_backend_herdr_pane_in_captain_active_tab no longer holds. A land clears
+# the mark before it runs teardown, so only a teardown that queued it again
+# keeps it, and that refusal is retried silently rather than reported.
 # The request (state/<id>.review-park-land) records the merged PR as pr=, and
 # a land holding the lane lock drops a request whose pr= is not the lane's
 # current pr= without acting, so a stale request never tears down a lane that
@@ -686,29 +693,61 @@ cmd_resume() {
 
 # --- land ------------------------------------------------------------------
 
+# The wait mark of <id>'s cleanup request, or empty.
+land_request_wait() {  # <id>
+  [ -f "$STATE/$1.review-park-land" ] || return 0
+  fm_meta_get "$STATE/$1.review-park-land" wait
+}
+
+# Rewrites <id>'s cleanup request for <pr> without a wait mark.
+land_request_clear_wait() {  # <id> <pr>
+  local tmp
+  tmp=$(mktemp "$STATE/.review-park.XXXXXX") || return 1
+  if ! { printf 'pr=%s\n' "$2" > "$tmp" && chmod 0600 "$tmp" \
+    && mv -f -- "$tmp" "$STATE/$1.review-park-land"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# 0 while <id>'s cleanup request waits on a Herdr pane still in the captain's
+# active tab, so the tick leaves it for a later sweep.
+land_waits_on_captain_tab() {  # <id>
+  local meta="$STATE/$1.meta"
+  [ "$(land_request_wait "$1")" = captain-tab ] || return 1
+  [ "$(fm_backend_of_meta "$meta")" = herdr ] || return 1
+  fm_backend_source herdr || return 1
+  fm_backend_herdr_pane_in_captain_active_tab \
+    "$(fm_meta_get "$meta" herdr_session)" "$(fm_meta_get "$meta" herdr_pane_id)"
+}
+
 # Parked lanes always clean up; other lanes require explicit home opt-in.
 land_eligible() {  # <id>
   [ -e "$(record_path "$1")" ] || [ -e "$CONFIG/auto-land" ]
 }
 
 cmd_land() {
-  local id=${1-} eligible=0 detach=0 queue=0 pr out rc=0 why tmp
-  task_id_ok "$id" || die "usage: fm-park.sh land <task-id> [--if-eligible] [--detach] [--queue]" 2
+  local id=${1-} eligible=0 detach=0 queue=0 wait='' pr out rc=0 why tmp
+  task_id_ok "$id" || die "usage: fm-park.sh land <task-id> [--if-eligible] [--detach] [--queue [--after-captain-tab]]" 2
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --if-eligible) eligible=1 ;;
       --detach) detach=1 ;;
       --queue) queue=1 ;;
-      *) die "usage: fm-park.sh land <task-id> [--if-eligible] [--detach] [--queue]" 2 ;;
+      --after-captain-tab) wait='wait=captain-tab' ;;
+      *) die "usage: fm-park.sh land <task-id> [--if-eligible] [--detach] [--queue [--after-captain-tab]]" 2 ;;
     esac
     shift
   done
+  [ -z "$wait" ] || { [ "$queue" = 1 ] && [ "$detach" = 0 ]; } \
+    || die "usage: --after-captain-tab only marks a --queue request" 2
   [ "$eligible" = 0 ] || land_eligible "$id" || return 0
   [ -f "$STATE/$id.meta" ] || return 0
   if [ "$queue" = 1 ] || [ "$detach" = 1 ]; then
     tmp=$(mktemp "$STATE/.review-park.XXXXXX") || die "cannot create cleanup request"
-    if ! { printf 'pr=%s\n' "$(fm_meta_get "$STATE/$id.meta" pr)" > "$tmp" && chmod 0600 "$tmp" \
+    if ! { printf 'pr=%s\n' "$(fm_meta_get "$STATE/$id.meta" pr)" > "$tmp" \
+      && { [ -z "$wait" ] || printf '%s\n' "$wait" >> "$tmp"; } && chmod 0600 "$tmp" \
       && mv -f -- "$tmp" "$STATE/$id.review-park-land"; }; then
       rm -f -- "$tmp"
       die "cannot publish cleanup request"
@@ -733,6 +772,9 @@ cmd_land() {
     rm -f -- "$STATE/$id.review-park-land"
     return 0
   fi
+  if [ "$(land_request_wait "$id")" = captain-tab ]; then
+    land_request_clear_wait "$id" "$pr" || die "cannot update cleanup request"
+  fi
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$TEARDOWN_BIN" "$id" 2>&1) || rc=$?
   case "$rc" in
     0) printf 'cleaned up %s: PR %s merged; lane torn down and its working copy returned\n' "$id" "$pr" ;;
@@ -741,6 +783,8 @@ cmd_land() {
       printf '%s\n' "$out" | grep -E '^(warning: treehouse return left pool slot |  )' || true
       ;;
     *)
+      # Teardown queued its own retry for a pane in the captain's active tab.
+      [ "$(land_request_wait "$id")" != captain-tab ] || return 1
       why=$(printf '%s\n' "$out" | grep -m1 -E 'REFUSED|^error|refus' || printf '%s\n' "$out" | tail -1)
       printf 'cleanup-refused %s: PR %s merged; automatic cleanup refused: %s\n' "$id" "$pr" "$why"
       return 1
@@ -881,6 +925,7 @@ cmd_tick() {
     [ -e "$rec" ] || continue
     id=$(basename "$rec" .review-park-land)
     fm_pr_task_id_valid "$id" && [ -f "$STATE/$id.meta" ] || { rm -f -- "$rec"; continue; }
+    ! land_waits_on_captain_tab "$id" || continue
     lane_busy "$id" || action_start "$id" land
   done
   for rec in "$STATE"/*.review-park; do

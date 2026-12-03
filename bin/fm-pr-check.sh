@@ -9,7 +9,10 @@
 # to fix it; the merged wake itself is unchanged.
 # Refuses when bin/fm-dod-lib.sh will not accept the named head as reachable
 # outside the worker's disposable copy; in no-mistakes mode a forge-reported
-# head is that named head and is already stored on the forge. Registration is
+# head is that named head and is already stored on the forge. In direct-PR mode
+# it also refuses a GitHub PR whose forge-reported head is not the copy's HEAD
+# (fm_dod_direct_pr_head_matches_forge), except in the merge-time re-record
+# below. Registration is
 # the gate caller that refreshes the copy's remote-tracking refs before it
 # refuses (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from
 # its own gate clone and nothing else fetches that push into the copy; the
@@ -425,6 +428,11 @@ esac
 FM_DOD_REFRESH_REMOTES=1
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
+  echo "error: $GATE_REASON" >&2
+  exit 1
+fi
+if [ "${FM_PR_CHECK_MERGE:-}" != 1 ] \
+  && ! GATE_REASON=$(fm_dod_direct_pr_head_matches_forge "$MODE" "$WT" "$PR_HEAD"); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi

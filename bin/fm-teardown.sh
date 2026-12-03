@@ -195,6 +195,10 @@
 # Projected closes share the presentation-order lock, refuse to close the
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
+# A non-forced ship or scout teardown refused because its pane is in the
+# captain's active tab queues its own retry (bin/fm-park.sh land --queue
+# --after-captain-tab), which the watcher's park tick runs once the pane leaves
+# that tab; every teardown gate applies to the retry as before.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
 # teardown refuses while their home has in-flight crewmate meta files; --force
 # is the approved discard path that prevalidates child removal targets, locks each
@@ -4056,6 +4060,16 @@ if [ "$BACKEND" = herdr ]; then
   fi
   if ! fm_backend_herdr_endpoint_confirmed_gone "$T"; then
     echo "error: herdr pane $T for $ID is not confirmed gone after its close was refused, skipped, or failed; retaining every durable task record - rerun teardown once the close can run under the session lock" >&2
+    if [ "$HERDR_PRESENTATION_RETIRE_CANDIDATE" = 1 ] && [ "$FORCE" != "--force" ] \
+      && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } \
+      && fm_backend_herdr_pane_in_captain_active_tab "$HERDR_PRESENTATION_SESSION" "$HERDR_PRESENTATION_PANE"; then
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+          "$SCRIPT_DIR/fm-park.sh" land "$ID" --queue --after-captain-tab >/dev/null 2>&1; then
+        echo "teardown: the pane is in the captain's active tab; this teardown retries automatically once the pane leaves that tab" >&2
+      else
+        echo "warning: could not queue the automatic teardown retry for $ID; rerun teardown once the pane leaves the captain's active tab" >&2
+      fi
+    fi
     exit 1
   fi
 fi

@@ -1008,6 +1008,21 @@ fm_backend_herdr_projection_target_tab_mutation_allowed() {  # <session> <tab-id
   return 1
 }
 
+# fm_backend_herdr_pane_in_captain_active_tab: 0 while <pane> is still in a tab
+# whose close fm_backend_herdr_projection_target_tab_mutation_allowed refuses -
+# the captain's active tab, or one it cannot prove is not being viewed. 1 when
+# the pane is gone or its tab may be mutated. Read-only; bin/fm-teardown.sh
+# and bin/fm-park.sh use it to retry a teardown that refusal blocked.
+fm_backend_herdr_pane_in_captain_active_tab() {  # <session> <pane>
+  local session=$1 pane=$2 info target_pane target_tab
+  [ -n "$session" ] && [ -n "$pane" ] || return 1
+  info=$(fm_backend_herdr_cli "$session" pane get "$pane" 2>/dev/null) || return 1
+  target_pane=$(printf '%s' "$info" | jq -r '.result.pane.pane_id // empty' 2>/dev/null)
+  target_tab=$(printf '%s' "$info" | jq -r '.result.pane.tab_id // empty' 2>/dev/null)
+  [ "$target_pane" = "$pane" ] && [ -n "$target_tab" ] || return 1
+  ! fm_backend_herdr_projection_target_tab_mutation_allowed "$session" "$target_tab" 2>/dev/null
+}
+
 # fm_backend_herdr_projection_close_pane_focus_preserving: close one exact
 # response-derived projection pane without leaving the captain focused
 # anywhere else.

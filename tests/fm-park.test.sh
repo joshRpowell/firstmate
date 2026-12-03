@@ -1201,6 +1201,90 @@ test_land_waits_for_an_action_under_way() {
   pass "a merge-time cleanup waits for a relaunch of the same lane that is under way"
 }
 
+# Gives the world's lane a Herdr pane, served by a fake herdr CLI whose
+# focused tab is the lane's tab while $world/herdr.active exists.
+herdr_world() {  # <world>
+  local w=$1
+  printf 'backend=herdr\nherdr_session=fm-s\nherdr_pane_id=p-lane\n' >> "$w/state/lane.meta"
+  cat > "$w/fakebin/herdr" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$w/herdr.log"
+if [ -e "$w/herdr.active" ]; then active=t-lane; else active=t-other; fi
+case "\$1 \$2" in
+  "pane get") printf '%s\n' '{"result":{"pane":{"pane_id":"p-lane","tab_id":"t-lane","workspace_id":"w-1"}}}' ;;
+  "terminal title") printf '%s\n' '{"result":{"reason":"cleared"}}' ;;
+  "workspace list") printf '{"result":{"workspaces":[{"workspace_id":"w-1","focused":true,"active_tab_id":"%s"}]}}\n' "\$active" ;;
+  "tab list") printf '{"result":{"tabs":[{"tab_id":"%s","focused":true}]}}\n' "\$active" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$w/fakebin/herdr"
+}
+
+# A teardown refused only because the lane's pane is in the captain's active
+# tab queues a marked cleanup request. The tick leaves it alone while the pane
+# stays in that tab, then runs the cleanup once it leaves; a land clears the
+# mark before teardown runs, so a teardown that queues it again is retried
+# silently, while any other refusal after a wait is reported once.
+test_captain_tab_cleanup_retries_once_the_pane_leaves() {
+  local w out
+  w=$(make_world land-captain-tab "$GH_URL"); herdr_world "$w"
+  run_park "$w" land lane --queue --after-captain-tab >/dev/null 2>&1 \
+    || fail "captain-tab: could not queue the marked request"
+  grep -qx 'wait=captain-tab' "$w/state/lane.review-park-land" \
+    || fail "captain-tab: request was not marked: $(cat "$w/state/lane.review-park-land")"
+  out=$(run_park "$w" land lane --after-captain-tab 2>&1) \
+    && fail "captain-tab: accepted the mark without --queue: $out"
+  : > "$w/herdr.active"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "captain-tab: the waiting tick printed: $out"
+  sleep 1
+  [ ! -e "$w/teardown.log" ] || fail "captain-tab: cleanup ran while the pane was in the captain's tab"
+  [ -e "$w/state/lane.review-park-land" ] || fail "captain-tab: the waiting request was dropped"
+  rm -f "$w/herdr.active"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "captain-tab: the starting tick printed: $out"
+  wait_land_settled "$w" captain-tab
+  [ "$(cat "$w/teardown.log")" = lane ] || fail "captain-tab: teardown calls: $(cat "$w/teardown.log")"
+  out=$(run_park "$w" tick 2>&1)
+  [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] \
+    || fail "captain-tab: report: $out"
+
+  w=$(make_world land-captain-tab-requeue "$GH_URL"); herdr_world "$w"
+  run_park "$w" land lane --queue --after-captain-tab >/dev/null 2>&1 || fail "captain-tab-requeue: queue"
+  cat > "$w/fakebin/fm-teardown.sh" <<SH
+#!/usr/bin/env bash
+cp "$w/state/lane.review-park-land" "$w/request.at-teardown"
+printf 'pr=%s\nwait=captain-tab\n' "$GH_URL" > "$w/state/lane.review-park-land"
+echo "error: herdr pane fm-s:p-lane for lane is not confirmed gone" >&2
+: > "$w/teardown.done"
+exit 1
+SH
+  chmod +x "$w/fakebin/fm-teardown.sh"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "captain-tab-requeue: the starting tick printed: $out"
+  for _ in $(seq 1 100); do [ -e "$w/teardown.done" ] && break; sleep 0.1; done
+  [ -e "$w/teardown.done" ] || fail "captain-tab-requeue: cleanup never ran"
+  for _ in $(seq 1 100); do [ -d "$w/state/.review-park-lane.lock" ] || break; sleep 0.1; done
+  ! grep -q '^wait=' "$w/request.at-teardown" || fail "captain-tab-requeue: the mark was not cleared before teardown"
+  grep -qx 'wait=captain-tab' "$w/state/lane.review-park-land" \
+    || fail "captain-tab-requeue: the re-queued request was lost"
+  ! compgen -G "$w/state/.review-park-report-*" >/dev/null || fail "captain-tab-requeue: a re-queued refusal was reported"
+
+  cat > "$w/fakebin/fm-teardown.sh" <<'SH'
+#!/usr/bin/env bash
+echo "REFUSED: worktree has work not on any remote and not landed." >&2
+exit 1
+SH
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "captain-tab-refused: the starting tick printed: $out"
+  wait_land_settled "$w" captain-tab-refused
+  out=$(run_park "$w" tick 2>&1)
+  [ "$out" = "cleanup-refused lane: PR $GH_URL merged; automatic cleanup refused: REFUSED: worktree has work not on any remote and not landed." ] \
+    || fail "captain-tab-refused: report: $out"
+  pass "a cleanup refused for the captain's active tab waits for the pane to leave it, retries silently while re-queued, and reports any other refusal"
+}
+
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_refuses_until_every_required_check_reports \
@@ -1235,4 +1319,5 @@ fm_test_run \
   test_killed_cleanup_is_retried_and_reported_once \
   test_stale_cleanup_request_for_another_pr_is_dropped \
   test_reports_survive_until_their_wake_is_recorded \
-  test_land_waits_for_an_action_under_way
+  test_land_waits_for_an_action_under_way \
+  test_captain_tab_cleanup_retries_once_the_pane_leaves

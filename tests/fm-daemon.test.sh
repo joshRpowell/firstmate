@@ -4192,3 +4192,40 @@ test_finished_landing_wait_never_escalates() {
 }
 
 test_finished_landing_wait_never_escalates
+
+# A done lane whose recorded PR the merge poll already reported merged waits
+# only for cleanup, so its stale pane is finished, not a wedge: the merged
+# marker outlives the retired poll and is the evidence. A merged marker for a
+# different PR, no marker, or a newer working event keeps the alarm.
+test_merged_pr_lane_never_stale_escalates() {
+  local dir state task win out
+  dir=$(make_supercase merged-pr-lane); state="$dir/state"
+  task=merged; win=sess:fm-merged
+  fm_write_meta "$state/$task.meta" "window=$win" "backend=tmux" "kind=ship" \
+    "pr=https://github.com/o/r/pull/7"
+  printf 'done [at=100]: PR https://github.com/o/r/pull/7\n' > "$state/$task.status"
+  seen_through "$state" "$task"
+  if crew_finished_awaiting_captain "$task" "$state" "$dir"; then
+    fail 'an unmerged ready lane read as finished'
+  fi
+  ( . "$ROOT/bin/fm-pr-lib.sh"
+    fm_pr_poll_merge_mark_notified "$state" "$task" github github.com o/r 8 ) \
+    || fail 'could not write the other PR merge marker'
+  if crew_finished_awaiting_captain "$task" "$state" "$dir"; then
+    fail 'a merged marker for another PR read as this lane merged'
+  fi
+  ( . "$ROOT/bin/fm-pr-lib.sh"
+    fm_pr_poll_merge_mark_notified "$state" "$task" github github.com o/r 7 ) \
+    || fail 'could not write the merge marker'
+  crew_finished_awaiting_captain "$task" "$state" "$dir" \
+    || fail 'a merged ready lane did not read as finished'
+  out=$(FM_HOME="$dir" classify_stale "$win" "$state")
+  case "$out" in self\|*) ;; *) fail "merged lane stale escalated: $out" ;; esac
+  printf 'working: follow-up asked after merge\n' >> "$state/$task.status"
+  if crew_finished_awaiting_captain "$task" "$state" "$dir"; then
+    fail 'a newer working event on a merged lane was suppressed'
+  fi
+  pass 'a merged done lane awaiting cleanup never stale-escalates; newer work keeps its alerts'
+}
+
+test_merged_pr_lane_never_stale_escalates

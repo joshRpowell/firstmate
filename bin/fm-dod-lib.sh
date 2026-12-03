@@ -690,7 +690,8 @@ After committing and passing the targeted suite, proceed immediately without wai
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
-That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
+That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch and is the PR's head; the check tests that commit, not merely that a branch moved.
+Push only what this task asks for: hold any edit beyond it, before or after your done, by describing it in a \`needs-decision [at=<epoch>]:\` line instead of committing or pushing it to the PR.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
@@ -957,6 +958,25 @@ fm_dod_forge_head_is_named_head() {  # <mode>
   case "$1" in
     no-mistakes|'') return 0 ;;
   esac
+  return 1
+}
+
+# 0 unless a direct-PR copy's HEAD differs from <forge-head>, the head the
+# forge reports for the PR the done names. A direct-PR worker pushes from its
+# own copy, so a different forge head means the PR under review is not the
+# work the done names: a later commit, or a push the copy never holds.
+# An empty <forge-head> - the forge could not supply one - proves nothing and
+# passes, leaving the reachability gate as the only check. 1 on refusal, with
+# a one-line reason on stdout.
+fm_dod_direct_pr_head_matches_forge() {  # <mode> <worktree> <forge-head>
+  local mode=$1 wt=$2 forge_head=$3 sha
+  [ "$mode" = direct-PR ] && [ -n "$forge_head" ] || return 0
+  sha=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || {
+    printf '%s\n' "named head could not be resolved"
+    return 1
+  }
+  [ "$sha" = "$forge_head" ] && return 0
+  printf '%s\n' "named head $sha is not the PR's pushed head $forge_head: push this copy's HEAD to the PR branch, or bring the copy to the PR's head, before reporting it ready"
   return 1
 }
 

@@ -4367,16 +4367,22 @@ case "${1:-} ${2:-}" in
       printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w2","active_tab_id":"w2:t2","label":"2ndmate-bravo","focused":true},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"2ndmate-alpha","focused":false}]}}'
     elif [ -e "${FM_FAKE_HERDR_CLOSED:?}" ]; then
       printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w2","active_tab_id":"w2:t2","label":"2ndmate-bravo","focused":false},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"2ndmate-alpha","focused":true}]}}'
+    elif [ "${FM_FAKE_HERDR_CAPTAIN_TAB:-0}" = 1 ]; then
+      printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w1","active_tab_id":"w1:t2","label":"firstmate/task-x1 · p:AbCdEfGhIjKlMnOpQrStUv","focused":true},{"workspace_id":"w2","active_tab_id":"w2:t2","label":"2ndmate-bravo","focused":false}]}}'
     else
       printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"w1","active_tab_id":"w1:t2","label":"firstmate/task-x1 · p:AbCdEfGhIjKlMnOpQrStUv","focused":false},{"workspace_id":"w2","active_tab_id":"w2:t2","label":"2ndmate-bravo","focused":true},{"workspace_id":"w3","active_tab_id":"w3:t1","label":"2ndmate-alpha","focused":false}]}}'
     fi
     ;;
   "tab list")
     case "$*" in
+      *"--workspace w1"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"w1:t2","focused":true}]}}' ;;
       *"--workspace w2"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"w2:t2","focused":true}]}}' ;;
       *"--workspace w3"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"w3:t1","focused":true}]}}' ;;
       *) printf '%s\n' '{"result":{"tabs":[]}}' ;;
     esac
+    ;;
+  "terminal title")
+    printf '%s\n' '{"result":{"reason":"cleared"}}'
     ;;
   "status --json")
     printf '%s\n' '{"server":{"running":true}}'
@@ -4418,6 +4424,42 @@ case "${1:-} ${2:-}" in
 esac
 SH
   chmod +x "$case_dir/fakebin/herdr"
+}
+
+# A non-forced teardown whose pane is in the captain's active tab is refused,
+# keeps every record, and queues its own cleanup retry marked to wait until
+# the pane leaves that tab; a forced teardown queues nothing.
+test_herdr_captain_tab_refusal_queues_a_retry() {
+  local case_dir log closed restored rc=0
+  case_dir=$(make_case herdr-captain-tab-retry)
+  write_meta "$case_dir" local-only ship
+  configure_herdr_projection_teardown_case "$case_dir"
+  log="$case_dir/herdr.log"; closed="$case_dir/closed"; restored="$case_dir/restored"; : > "$log"
+  FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" FM_FAKE_HERDR_RESTORED="$restored" \
+    FM_FAKE_HERDR_CAPTAIN_TAB=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "herdr-captain-tab-retry: teardown should refuse while the pane is in the captain's tab"
+  [ ! -e "$closed" ] || fail "herdr-captain-tab-retry: teardown closed the pane in the captain's active tab"
+  assert_present "$case_dir/state/task-x1.meta" "herdr-captain-tab-retry: refusal erased the task metadata"
+  assert_present "$case_dir/state/task-x1.review-park-land" \
+    "herdr-captain-tab-retry: refusal did not queue a cleanup retry: $(cat "$case_dir/stderr")"
+  assert_grep 'wait=captain-tab' "$case_dir/state/task-x1.review-park-land" \
+    "herdr-captain-tab-retry: the queued retry does not wait for the pane to leave the captain's tab"
+  assert_grep "retries automatically once the pane leaves that tab" "$case_dir/stderr" \
+    "herdr-captain-tab-retry: refusal did not say the teardown will retry"
+
+  case_dir=$(make_case herdr-captain-tab-forced)
+  write_meta "$case_dir" local-only ship
+  configure_herdr_projection_teardown_case "$case_dir"
+  log="$case_dir/herdr.log"; closed="$case_dir/closed"; restored="$case_dir/restored"; : > "$log"
+  rc=0
+  FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" FM_FAKE_HERDR_RESTORED="$restored" \
+    FM_FAKE_HERDR_CAPTAIN_TAB=1 \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "herdr-captain-tab-forced: forced teardown should still refuse the captain's tab"
+  [ ! -e "$case_dir/state/task-x1.review-park-land" ] \
+    || fail "herdr-captain-tab-forced: a forced teardown queued an automatic retry"
+  pass "a teardown refused for the captain's active tab queues a marked automatic retry; a forced one does not"
 }
 
 test_herdr_projection_teardown_retires_journal_only_after_confirmed_close() {
@@ -6873,6 +6915,7 @@ test_forced_secondmate_herdr_child_preflight_refuses_before_changes
 test_forced_secondmate_teardown_holds_descendant_lifecycle_locks
 test_forced_secondmate_herdr_child_retains_records_when_close_unconfirmed
 test_forced_teardown_retains_nested_secondmate_home_when_grandchild_close_unconfirmed
+test_herdr_captain_tab_refusal_queues_a_retry
 test_herdr_projection_teardown_retires_journal_only_after_confirmed_close
 test_herdr_projection_teardown_retains_journal_when_close_unconfirmed
 test_herdr_projection_teardown_surfaces_restore_failure_without_blocking_cleanup

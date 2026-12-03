@@ -3162,10 +3162,13 @@ signal_crew_provably_working() {  # <file> ...
 }
 
 # A finished direct report awaiting a captain-owned landing decision is idle by
-# design. Require its newest worker event to be done/ready AND positive wait
-# evidence: a verified transfer, the hold owner's open predicate, or an explicit
-# landing/merge approval wait in that event. Working, blocked and failed events
-# never qualify, even if an older delivery or backlog hold remains.
+# design, and so is one whose recorded PR has already merged and now waits only
+# for cleanup. Require its newest worker event to be done/ready AND positive wait
+# evidence: a verified transfer, the hold owner's open predicate, an explicit
+# landing/merge approval wait in that event, or the merge poll's durable merged
+# marker for the task's recorded pr= (crew_recorded_pr_merged). Working, blocked
+# and failed events never qualify, even if an older delivery or backlog hold
+# remains.
 # This predicate only bounds stale handling; delivery/status wakes still surface.
 crew_finished_awaiting_captain() {  # <task> <state> <home>
   local task=$1 state=$2 home=$3 line verb lower
@@ -3174,11 +3177,28 @@ crew_finished_awaiting_captain() {  # <task> <state> <home>
   verb=$(status_line_verb "$line")
   case "$verb" in done|ready) ;; *) return 1 ;; esac
   status_is_captain_held "$(last_status_line "$state/$task.status")" && return 0
+  crew_recorded_pr_merged "$task" "$state" && return 0
   lower=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
   if [[ "$lower" =~ (waiting|awaiting|pending).*(captain.*(landing|merge|approval|word)|(landing|merge).*(captain|word)) ]]; then
     return 0
   fi
   FM_HOME="$home" "$_FM_CLASSIFY_LIB_DIR/fm-captain-hold.sh" open "$task" >/dev/null 2>&1
+}
+
+# 0 when <task>'s recorded pr= carries the merge poll's durable merged marker
+# (fm_pr_poll_merge_already_notified in bin/fm-pr-lib.sh), which outlives the
+# retired poll, so a merged lane awaiting cleanup reads as finished. Runs in a
+# separate bash so parsing the URL never changes the caller's FM_PR_* values.
+crew_recorded_pr_merged() {  # <task> <state>
+  local task=$1 state=$2 pr
+  [ -n "$task" ] && [ -f "$state/$task.meta" ] || return 1
+  pr=$(grep '^pr=' "$state/$task.meta" 2>/dev/null | tail -1 | cut -d= -f2-)
+  [ -n "$pr" ] || return 1
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  bash -c '. "$1/fm-pr-lib.sh" && fm_pr_url_parse "$4" \
+    && fm_pr_poll_merge_already_notified "$2" "$3" \
+      "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"' \
+    _ "$_FM_CLASSIFY_LIB_DIR" "$state" "$task" "$pr" >/dev/null 2>&1
 }
 
 # 0 (terminal/actionable) if a stale window's latest recognized status event is

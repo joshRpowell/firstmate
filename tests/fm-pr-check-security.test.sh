@@ -867,6 +867,37 @@ test_direct_pr_unpushed_commit_refuses_registration() {
   pass "fm-pr-check refuses a direct-PR registration while a later commit is only in the copy"
 }
 
+# A direct-PR ready report names the copy's HEAD, so a PR whose forge head is
+# some other commit - here a push the copy does not hold, while the copy's own
+# HEAD is reachable on origin - is refused naming both heads, and registers
+# once the two agree. The merge-time re-record skips this check.
+test_direct_pr_forge_head_must_equal_copy_head() {
+  local dir head other=0123456789abcdef0123456789abcdef01234567
+  dir=$(make_case direct-pr-forge-head)
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
+    "project=$dir/project" "kind=ship" "mode=direct-PR"
+  head=$(git -C "$dir/wt" rev-parse HEAD)
+  FM_TEST_GH_HEAD=$other run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "direct-PR registered a PR whose head is not the copy's HEAD"
+  grep -Fq "named head $head is not the PR's pushed head $other" "$dir/stderr" \
+    || fail "direct-PR head-mismatch refusal did not name both heads: $(cat "$dir/stderr")"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "direct-PR head mismatch still recorded pr="
+  [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "direct-PR head mismatch still armed a poll"
+
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "direct-PR refused a PR whose head is the copy's HEAD: $(cat "$dir/stderr")"
+  [ -f "$dir/home/state/task-a.check.sh" ] || fail "direct-PR matching head was not armed"
+
+  dir=$(make_case direct-pr-forge-head-merge)
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
+    "project=$dir/project" "kind=ship" "mode=direct-PR"
+  FM_PR_CHECK_MERGE=1 FM_TEST_GH_HEAD=$other run_check_entry "$dir" task-a https://github.com/o/r/pull/4 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "the merge-time re-record refused over a forge head: $(cat "$dir/stderr")"
+  pass "fm-pr-check refuses a direct-PR PR whose forge head is not the copy's HEAD, outside the merge-time re-record"
+}
+
 # bin/fm-pr-merge.sh re-records through fm-pr-check.sh (FM_PR_CHECK_MERGE=1).
 # A GitLab merge request records no pr_head, so that re-record's gate reads the
 # copy's own refs: it refreshes them first, accepting a head origin holds
@@ -5774,6 +5805,7 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
+test_direct_pr_forge_head_must_equal_copy_head
 test_merge_rerecord_refreshes_before_refusing
 test_scan_publishes_later_green_ready_before_merge
 test_scan_records_a_pr_reported_in_a_done_line
