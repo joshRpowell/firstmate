@@ -715,6 +715,95 @@ test_lane_capacity_gate_refuses_an_unreadable_opt_in() {
   pass "a malformed lane capacity refuses spawns only when it asks for the gate, and one that cannot be read always refuses"
 }
 
+deadline_spawn() {  # <case-dir> <id> <pane-path> <deadline>
+  run_spawn "$1" "$1/home" "$3" "$2" "$1/project" --mode no-mistakes --yolo off --deadline "$4"
+}
+
+# A full project defers an ordinary spawn as before, admits one deadline spawn
+# above its capacity, and defers a second deadline spawn while that extra place
+# is held. bin/fm-capacity.sh reports the lane that took the extra place.
+test_deadline_takes_one_place_above_full_capacity() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case deadline-overflow task-c task-d task-e)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 2"
+  write_live "$home" live-a "$case_dir/project"
+  write_live "$home" live-b "$case_dir/project"
+
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an ordinary spawn at full capacity was not deferred: $out"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+
+  rc=0
+  out=$(deadline_spawn "$case_dir" task-c "$(new_worktree "$case_dir" task-c)" "2026-12-01T10:00") || rc=$?
+  expect_code 0 "$rc" "a deadline spawn at full capacity was not admitted: $out"
+  assert_contains "$out" "spawned task-c" "the deadline spawn did not launch"
+  assert_contains "$out" "priority: project project admits 2 worker(s) at once on this machine and 2 already hold a place (live-a, live-b); deadline task task-c (2026-12-01T10:00) takes the one place above that capacity" \
+    "the deadline spawn did not say it took the place above capacity"
+  assert_grep 'deadline=2026-12-01T10:00' "$home/state/task-c.meta" "the deadline spawn did not record its deadline"
+  assert_grep 'capacity_overflow=1' "$home/state/task-c.meta" "the deadline spawn did not record that it is above capacity"
+  if [ "$HAVE_TASKS_AXI" = 1 ]; then
+    [ "$(row_state "$home" task-c)" = in_flight ] || fail "the admitted deadline spawn did not move its item In flight"
+  fi
+
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+    "$ROOT/bin/fm-capacity.sh" 2>&1) || fail "the capacity report failed: $out"
+  assert_contains "$out" "Over project capacity: task-c took its project's one deadline place above config/project-capacity." \
+    "the capacity report did not name the lane above project capacity"
+  if command -v jq >/dev/null 2>&1; then
+    out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+      "$ROOT/bin/fm-capacity.sh" --json 2>/dev/null | jq -c '.lanes.over_project_capacity') ||
+      fail "the capacity document failed"
+    assert_equals '["task-c"]' "$out" "the capacity document did not list the lane above project capacity"
+  fi
+
+  rc=0
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(deadline_spawn "$case_dir" task-d "$case_dir/unused" "2026-12-01T11:00") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a second deadline spawn took another place above capacity: $out"
+  assert_contains "$out" "3 already hold a place (live-a, live-b, task-c (deadline place)), and its one deadline place above that is already held too" \
+    "the second deadline deferral did not name the held deadline place"
+  assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
+
+  rc=0
+  out=$(spawn_ship "$case_dir" task-e "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an ordinary spawn was admitted while the project is above capacity: $out"
+  assert_nothing_created "$case_dir" "$home" task-e "$before" "$worktrees"
+  pass "a deadline spawn takes exactly one place above a full project's capacity, and a second one is deferred"
+}
+
+# Below capacity a deadline spawn takes an ordinary place and is not marked
+# above capacity; the flag is refused where it has no meaning.
+test_deadline_below_capacity_and_refusals() {
+  local case_dir home out rc=0
+  case_dir=$(make_case deadline-free task-c task-d)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 2"
+  write_live "$home" live-a "$case_dir/project"
+  out=$(deadline_spawn "$case_dir" task-c "$(new_worktree "$case_dir" task-c)" "today 17:00") || rc=$?
+  expect_code 0 "$rc" "a deadline spawn with a free place was refused: $out"
+  assert_not_contains "$out" "priority:" "a deadline spawn with a free place claimed the place above capacity"
+  assert_grep 'deadline=today 17:00' "$home/state/task-c.meta" "the deadline spawn did not record its deadline"
+  assert_no_grep 'capacity_overflow=' "$home/state/task-c.meta" "a spawn within capacity was marked above it"
+
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-d="$case_dir/project" --mode no-mistakes --yolo off --deadline 10:00) || rc=$?
+  expect_code 1 "$rc" "a batch accepted --deadline: $out"
+  assert_contains "$out" "--deadline is single-task only" "the batch refusal did not name --deadline"
+  rc=0
+  out=$(deadline_spawn "$case_dir" task-d "$case_dir/unused" "") || rc=$?
+  expect_code 1 "$rc" "an empty --deadline was accepted: $out"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" mate-x --secondmate --deadline 10:00) || rc=$?
+  expect_code 1 "$rc" "a secondmate spawn accepted --deadline: $out"
+  assert_contains "$out" "--deadline applies only to ship and scout spawns" "the secondmate refusal did not name --deadline"
+  assert_absent "$home/state/task-d.meta" "a refused deadline spawn published a record"
+  pass "a deadline spawn within capacity takes an ordinary place, and --deadline is refused on batches, secondmates, and empty values"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -734,3 +823,5 @@ test_orca_spawn_is_admitted_under_the_shared_project_lock
 test_lane_capacity_gate_is_opt_in
 test_lane_capacity_gate_defers_without_leaving_anything_behind
 test_lane_capacity_gate_refuses_an_unreadable_opt_in
+test_deadline_takes_one_place_above_full_capacity
+test_deadline_below_capacity_and_refusals

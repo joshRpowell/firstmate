@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--deadline <when>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--deadline <when>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -249,6 +249,15 @@
 #   every place held prints one `deferred:` line and exits 75 before any brief
 #   render, endpoint, worktree, record, or backlog move exists, so the task stays
 #   exactly as queued as it was; an unreadable declaration refuses with exit 1.
+#   --deadline <when> tags a fresh ship or scout as deadline work: it is
+#   admitted to one place above its project's declared capacity, never more than
+#   one at a time per project (the library owns that rule), prints one
+#   `priority:` line when it takes that place, and records deadline=<when> (one
+#   line of free text, such as the target time) and, above capacity,
+#   capacity_overflow=1 in state/<id>.meta. Firstmate decides when a deadline
+#   justifies it; it is refused on secondmates, relaunches, and batches, and on
+#   an uncapped project it changes nothing but the record. Lane capacity is
+#   still judged as usual.
 #   Lane capacity: only when this home's config/lane-capacity declares
 #   admit-spawns (bin/fm-capacity.sh --spawn-gate-enabled answers; that script
 #   owns the declaration and the verdict), a fresh ship or
@@ -1117,6 +1126,8 @@ UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 CLOSES=
 CLOSES_SET=0
+DEADLINE=
+DEADLINE_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1179,6 +1190,10 @@ for a in "$@"; do
     closes)
       CLOSES=$a
       CLOSES_SET=1
+      ;;
+    deadline)
+      DEADLINE=$a
+      DEADLINE_SET=1
       ;;
     traceparent)
       TRACEPARENT_ARG=$a
@@ -1256,6 +1271,11 @@ for a in "$@"; do
     CLOSES=${a#--closes=}
     CLOSES_SET=1
     ;;
+  --deadline) want_value=deadline ;;
+  --deadline=*)
+    DEADLINE=${a#--deadline=}
+    DEADLINE_SET=1
+    ;;
   --upstream-consent) want_value="upstream-consent" ;;
   --upstream-consent=*)
     UPSTREAM_CONSENT=${a#--upstream-consent=}
@@ -1318,6 +1338,22 @@ fi
   echo "error: --closes requires a positive issue number" >&2
   exit 1
 }
+if [ "$DEADLINE_SET" -eq 1 ]; then
+  case "$DEADLINE" in
+  '' | *[[:cntrl:]]*)
+    echo "error: --deadline requires a non-empty one-line value, such as the target time" >&2
+    exit 1
+    ;;
+  esac
+  [ "$KIND" != secondmate ] || {
+    echo "error: --deadline applies only to ship and scout spawns; a secondmate holds no project place" >&2
+    exit 1
+  }
+  [ "$RELAUNCH" -eq 0 ] || {
+    echo "error: --deadline applies only to a fresh spawn; a relaunch keeps the task's recorded place and deadline" >&2
+    exit 1
+  }
+fi
 [ "$TRACEPARENT_SET" -eq 0 ] || [ -n "$TRACEPARENT_ARG" ] || {
   echo "error: --traceparent requires a non-empty value" >&2
   exit 1
@@ -2281,6 +2317,10 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
   exit 1
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
+  if [ "$DEADLINE_SET" -eq 1 ]; then
+    echo "error: --deadline is single-task only; spawn the one deadline task explicitly" >&2
+    exit 1
+  fi
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -4359,6 +4399,7 @@ fi
 # worker that already holds a place, and a secondmate is not a worker.
 SPAWN_PROJECT_CAPACITY=
 SPAWN_PROJECT_CAPACITY_ANY=
+SPAWN_CAPACITY_OVERFLOW=0
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   SPAWN_CAPACITY_CONFIG=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || {
     echo "error: could not resolve the root Firstmate home that declares project capacity for $PROJ_ABS" >&2
@@ -4398,9 +4439,15 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") declares a capacity of $SPAWN_PROJECT_CAPACITY, but this machine's task records cannot all be read to count it ($FM_PROJECT_CAPACITY_ERROR)" >&2
     exit 1
   fi
-  if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
-    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up" >&2
+  if ! fm_project_capacity_admits "$FM_PROJECT_CAPACITY_OCCUPANTS" "$SPAWN_PROJECT_CAPACITY" "$DEADLINE_SET"; then
+    SPAWN_DEADLINE_NOTE=
+    [ "$DEADLINE_SET" -eq 0 ] || SPAWN_DEADLINE_NOTE=", and its one deadline place above that is already held too"
+    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS)$SPAWN_DEADLINE_NOTE; task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up" >&2
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+  fi
+  if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
+    SPAWN_CAPACITY_OVERFLOW=1
+    echo "priority: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); deadline task $ID ($DEADLINE) takes the one place above that capacity" >&2
   fi
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
@@ -7513,6 +7560,9 @@ preserve_relaunch_meta() {
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  # Read by bin/fm-project-capacity-lib.sh and bin/fm-capacity.sh.
+  [ -z "$DEADLINE" ] || printf 'deadline=%s\n' "$DEADLINE"
+  [ "$SPAWN_CAPACITY_OVERFLOW" = 0 ] || echo "capacity_overflow=1"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"

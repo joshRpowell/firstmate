@@ -58,6 +58,17 @@
 # no place. Remote homes are never walked, because their workers run on another
 # machine.
 #
+# Deadline place: a fresh spawn the supervisor tags with a deadline
+# (bin/fm-spawn.sh --deadline, recorded as deadline= in the task record) is
+# admitted while fewer than capacity + 1 places are held, so a full project
+# takes it as one place above its capacity. Holders are counted the same way
+# whether or not they carry a deadline, so a second deadline spawn while that
+# extra place is held is deferred like any other: a project is never more than
+# one place over its capacity. A spawn admitted above the capacity records
+# capacity_overflow=1, which bin/fm-capacity.sh reports. The supervisor decides
+# when a task's deadline justifies the flag; nothing here pauses, displaces, or
+# reorders other workers.
+#
 # Race safety: bin/fm-spawn.sh evaluates admission while holding the shared
 # project lock and keeps holding it until the new task record is published, so
 # two concurrent spawns for one project can never both publish from the same
@@ -161,6 +172,14 @@ fm_project_capacity_lookup() {  # <config-dir> <project-name>
   return 0
 }
 
+# The admission verdict: return 0 when a fresh spawn fits, 1 when it is
+# deferred. <deadline> is 1 for a spawn tagged with a deadline, else 0.
+fm_project_capacity_admits() {  # <occupants> <capacity> <deadline>
+  local limit=$2
+  [ "$3" != 1 ] || limit=$((limit + 1))
+  [ "$1" -lt "$limit" ]
+}
+
 # Count the task records holding a place in one project's capacity.
 # <project-lock> is fm_treehouse_project_lock_path for the project being
 # admitted, and <project-dir> is that project's own directory, which matches
@@ -170,7 +189,8 @@ fm_project_capacity_lookup() {  # <config-dir> <project-name>
 # it is not counted.
 # Sets FM_PROJECT_CAPACITY_OCCUPANTS to the count and
 # FM_PROJECT_CAPACITY_OCCUPANT_IDS to a comma-separated list of the holders,
-# each outside <first-state> qualified with its home. Returns 1 with
+# each outside <first-state> qualified with its home and each admitted above the
+# capacity marked "(deadline place)". Returns 1 with
 # FM_PROJECT_CAPACITY_ERROR when the local homes cannot be enumerated, or when
 # a state directory or task record in them cannot be read, since skipping it
 # could undercount the holders.
@@ -221,6 +241,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       id=$(basename "$meta" .meta)
       label=$id
       [ "$state" = "$first" ] || label="$id in $(dirname "$state")"
+      [ "$(fm_meta_get "$meta" capacity_overflow)" != 1 ] || label="$label (deadline place)"
       FM_PROJECT_CAPACITY_OCCUPANTS=$((FM_PROJECT_CAPACITY_OCCUPANTS + 1))
       FM_PROJECT_CAPACITY_OCCUPANT_IDS="${FM_PROJECT_CAPACITY_OCCUPANT_IDS:+$FM_PROJECT_CAPACITY_OCCUPANT_IDS, }$label"
     done

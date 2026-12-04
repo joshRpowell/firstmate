@@ -33,6 +33,11 @@
 # lanes counts task metadata records whose kind is not secondmate (ship and
 # scout work, including records not yet reconciled after an endpoint died).
 # secondmates counts persistent secondmates separately; they hold no lane.
+# A lane whose record carries capacity_overflow=1 took its project's one
+# deadline place above config/project-capacity (bin/fm-project-capacity-lib.sh
+# owns that rule); the report names such lanes on an "Over project capacity"
+# line and the document lists them as lanes.over_project_capacity, a key it
+# omits while no lane is over.
 #
 # target is the cap from config/lane-capacity. Absent means no target, so
 # free_lanes=unknown reason=no-target and the counts are still printed. A
@@ -81,7 +86,9 @@
 #   schema, generated_epoch (this host's clock), home ("main", or the id in
 #   .fm-secondmate-home), machine (the first readable beat's host, else the
 #   short host name),
-#   lanes {count, pr_ready (records with a pr= line), ids},
+#   lanes {count, pr_ready (records with a pr= line), ids,
+#     over_project_capacity (ids with capacity_overflow=1, present only when
+#     at least one lane carries it)},
 #   cap {target (number or null), status ok|none|invalid},
 #   projects (clone directory names under projects/),
 #   pressure {level ok|warn|critical|unknown, why[], basis beat|probe|none,
@@ -308,6 +315,7 @@ lanes=0
 secondmates=0
 pr_ready=0
 lane_ids=
+overflow_ids=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   if grep -qx 'kind=secondmate' "$meta" 2>/dev/null; then
@@ -317,6 +325,8 @@ for meta in "$STATE"/*.meta; do
     lane_ids="$lane_ids$(basename "$meta" .meta)
 "
     grep -q '^pr=..*' "$meta" 2>/dev/null && pr_ready=$((pr_ready + 1))
+    grep -qx 'capacity_overflow=1' "$meta" 2>/dev/null && overflow_ids="$overflow_ids$(basename "$meta" .meta)
+"
   fi
 done
 
@@ -1272,6 +1282,8 @@ if [ "$mode" = report ]; then
     *) [ "$cap_mode" = auto ] || echo "Lanes: $lanes running of $target target, $free_lanes open." ;;
   esac
   [ "$secondmates" -eq 0 ] || echo "Secondmates: $secondmates (hold no lane)."
+  [ -z "$overflow_ids" ] ||
+    echo "Over project capacity: $(printf '%s' "$overflow_ids" | paste -sd ',' - | sed 's/,/, /g') took its project's one deadline place above config/project-capacity."
   mem_text="${mem_free_pct}%"; [ "$mem_free_pct" != unknown ] || mem_text=unknown
   disk_text="$disk_free_mb MB"; [ "$disk_free_mb" != unknown ] || disk_text=unknown
   echo "Host: load $load1 on $cores cores, memory free $mem_text, disk free $disk_text."
@@ -1380,7 +1392,7 @@ verdict_reasons=$pub_reasons
 
 doc=$(jq -n \
   --argjson now "$now" --arg home "$home" --arg machine "$machine" \
-  --arg lanes "$lanes" --arg pr_ready "$pr_ready" --arg lane_ids "$lane_ids" \
+  --arg lanes "$lanes" --arg pr_ready "$pr_ready" --arg lane_ids "$lane_ids" --arg overflow_ids "$overflow_ids" \
   --arg target "$target" --arg cap_status "$cap_status" --arg projects "$project_names" \
   --arg level "$level" --arg why "$pub_why" --arg basis "$basis" --arg beat_age "$beat_age_s" \
   --arg avail "$avail_gb" --arg total "$total_gb" --arg runq "$runq_per_core" \
@@ -1396,7 +1408,8 @@ doc=$(jq -n \
   def num: if . == "" then null else tonumber + 0 end;
   def lines: split("\n") | map(select(. != ""));
   {schema: "fm-lane-capacity.v1", generated_epoch: $now, home: $home, machine: $machine,
-   lanes: {count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines)},
+   lanes: ({count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines)}
+     + (if $overflow_ids == "" then {} else {over_project_capacity: ($overflow_ids | lines)} end)),
    cap: {target: (if $cap_status == "ok" then ($target | tonumber) else null end), status: $cap_status},
    projects: ($projects | lines),
    pressure: {level: $level, why: ($why | lines), basis: $basis, beat_age_s: ($beat_age | num),
