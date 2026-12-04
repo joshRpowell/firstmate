@@ -159,3 +159,7 @@ ok - fm-pr-merge keeps the repository's squash text when not opted in, the secti
 ok - fm-pr-merge never adds the PR summary when the caller passed its own subject or body
 ok - fm-pr-merge leaves GitLab and Forgejo merges unchanged under the squash-summary opt-in
 ok - fm-pr-merge ignores headings inside fenced code, and treats a backtick run holding a backtick as inline code, when reading the What Changed section
+
+real	9m19.633s
+user	4m11.037s
+sys	5m30.374s

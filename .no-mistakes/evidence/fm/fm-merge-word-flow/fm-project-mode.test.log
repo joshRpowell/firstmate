@@ -13,3 +13,7 @@ ok - fm-project-mode: pr=manual refuses another mode, a bound forge, an empty va
 ok - fm-project-mode: low-risk=<classes> binds in any token order and leaves mode and yolo alone
 ok - fm-project-mode: a malformed low-risk binding refuses under --low-risk only
 # fm-project-mode.test.sh: all assertions passed
+
+real	0m0.723s
+user	0m0.319s
+sys	0m0.448s

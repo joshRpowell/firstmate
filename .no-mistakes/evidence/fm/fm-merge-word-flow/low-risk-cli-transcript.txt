@@ -1,0 +1,23 @@
+$ fm-project-mode.sh --low-risk alpha
+docs-only,test-only
+exit=0
+$ fm-project-mode.sh --low-risk beta
+none
+exit=0
+$ fm-project-mode.sh --low-risk gamma
+refused: unknown low-risk class "everything" in "low-risk=everything" registered for gamma in /tmp/fm-lab.BAoYdf/data/projects.md; the accepted classes are test-only, check-only, and docs-only; correct the registry entry
+exit=3
+$ fm-project-mode.sh alpha
+no-mistakes off
+exit=0
+
+# classifier (bin/fm-low-risk-lib.sh fm_low_risk_classify) on synthetic forge file lists
+[docs/guide.md] -> docs-only (exit=0)
+[docs/intro.mdx] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[tests/foo_test.py] -> test-only (exit=0)
+[api/spec/openapi.yaml] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[api/openapi.spec.yaml] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[src/app.py tests/x_test.py] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[.github/workflows/ci.yml] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[.buildkite/tests/p.sh] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)
+[README.md tests/a.test.ts] -> the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only) (exit=1)

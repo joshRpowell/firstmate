@@ -8,3 +8,7 @@ ok - fm-merge-word lapses for good on a red result, new content, or a closed pul
 ok - fm-merge-word waits through a cancelled run that has a queued re-run
 ok - fm-merge-word keeps the word through a transient read failure and clears it on request
 ok - fm-merge-word wakes on a behind or conflicting pull request and keeps the word across a rebase-only update
+
+real	0m11.381s
+user	0m5.292s
+sys	0m5.575s

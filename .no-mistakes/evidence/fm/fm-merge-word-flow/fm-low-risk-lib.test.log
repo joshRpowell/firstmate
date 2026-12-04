@@ -1,1 +1,5 @@
 ok - fm-low-risk-lib classifies only a diff wholly inside one class and refuses any doubt
+
+real	0m0.329s
+user	0m0.183s
+sys	0m0.185s
