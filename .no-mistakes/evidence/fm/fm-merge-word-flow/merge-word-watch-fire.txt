@@ -1,0 +1,36 @@
+# merge-word watch drive: record while CI pending -> ready exit 1; CI green -> ready exit 0;
+# real fm-procevent-when.sh run fired 'fm-merge-word.sh land' after 2 stable polls (62s).
+# land ran fm-pr-merge.sh --merge-word, whose live gates refused (fixture has no task worktree) - fail-closed; word record kept.
+when: when-merge-word-task-w1
+status: action-failed
+detail: the condition held but the action exited 1
+condition_polls: 2
+action_exit: 1
+output:
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+error: named head cannot be verified: worktree missing
+--- gh calls
+pr view https://github.com/example/repo/pull/42 --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup
+api repos/example/repo/pulls/42 --jq .head.sha
+api repos/example/repo/pulls/42 --jq .changed_files
+api --paginate repos/example/repo/pulls/42/files?per_page=100
+api repos/example/repo/pulls/42 --jq .head.sha
+pr view https://github.com/example/repo/pull/42 --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup
+pr view https://github.com/example/repo/pull/42 --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup
+pr view https://github.com/example/repo/pull/42 --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup
+pr view https://github.com/example/repo/pull/42 --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup
+--- state
+total 12
+drwxr-xr-x 4 joshrpowell joshrpowell 140 Dec  4 09:10 .
+drwx------ 5 joshrpowell joshrpowell 220 Dec  4 09:09 ..
+-rw-r--r-- 1 joshrpowell joshrpowell  13 Dec  4 09:10 .guard-watcher-stale-banner
+drwx------ 2 joshrpowell joshrpowell  60 Dec  4 09:09 procevent
+-rw------- 1 joshrpowell joshrpowell 179 Dec  4 09:09 task-w1.merge-word
+-rw-r--r-- 1 joshrpowell joshrpowell  71 Dec  4 09:09 task-w1.meta
+drwx------ 2 joshrpowell joshrpowell 100 Dec  4 09:10 when

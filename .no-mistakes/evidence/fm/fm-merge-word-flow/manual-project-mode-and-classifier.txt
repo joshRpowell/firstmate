@@ -1,0 +1,32 @@
+$ fm-project-mode.sh --low-risk demo
+docs-only,test-only
+exit=0
+$ fm-project-mode.sh demo (default posture unchanged)
+no-mistakes off
+exit=0
+$ fm-project-mode.sh --low-risk plain
+none
+exit=0
+$ fm-project-mode.sh --low-risk bad (unknown class)
+refused: unknown low-risk class "yolo-only" in "low-risk=docs-only,yolo-only" registered for bad in /tmp/fm-lab.pzWZI6/data/projects.md; the accepted classes are test-only, check-only, and docs-only; correct the registry entry
+exit=3
+
+# classifier on forge-shaped file lists
+files=["docs/a.md","README.md"] classes=docs-only,test-only,check-only
+docs-only
+exit=0
+files=["tests/foo.test.sh"] classes=docs-only,test-only,check-only
+test-only
+exit=0
+files=["docs/a.md","bin/x.sh"] classes=docs-only,test-only,check-only
+the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only)
+exit=1
+files=["AGENTS.md"] classes=docs-only,test-only,check-only
+the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only)
+exit=1
+files=[".pylintrc"] classes=docs-only,test-only,check-only
+the diff is not entirely inside an opted-in low-risk class (docs-only test-only check-only)
+exit=1
+files=["docs/a.md"] classes=docs-only,test-only,check-only
+the forge listed fewer changed files than the pull request reports
+exit=1
