@@ -15,7 +15,7 @@
 # Usage:
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
-#     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
+#     [--allow-red <check>]... [--allow-missing <check>] [--allow-no-pipeline]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -65,10 +65,13 @@
 # does not replace it with a newly read head. Omitting the flag keeps the
 # previous behavior: the live head read at verification is the matched value.
 # Reading that state needs gh and jq, and either one absent stops the merge before any
-# state is recorded. An attended --allow-red <check-name> may be passed once,
-# with the name as a separate argument; it waives only checks with that exact
-# name, still requires every other check green, and still binds the head. Its
-# twin, an attended --allow-missing <check-name>, follows the same rules for one
+# state is recorded. For an attended GitHub merge, repeat --allow-red
+# <check-name> with each distinct exact name as a separate argument. The names
+# must match the current non-green checks at the head sent for merge. An
+# explicit behind-branch update can start with a named check still green.
+# After GitHub accepts the merge, merge_waived_red= in task metadata records the URL,
+# verified head, and all waived names as one JSON object. An attended
+# --allow-missing <check-name> follows the same live-head rules for one
 # required check that has not reported: it waives only that exact name, still
 # requires every other required check to have reported and every check to be
 # green unless separately waived by --allow-red. It matches the required
@@ -221,7 +224,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -324,7 +327,12 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-red)
       [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_RED[@]}" -eq 0 ] || { echo "error: --allow-red may be specified only once" >&2; exit 2; }
+      for check in "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}"; do
+        if [ "$check" = "$2" ]; then
+          printf 'error: --allow-red repeats check name %s\n' "$2" >&2
+          exit 2
+        fi
+      done
       ALLOW_RED+=("$2")
       shift 2
       ;;
@@ -380,8 +388,8 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
-# reading can match. GitLab and Forgejo each collapse their checks into a
+# --allow-red names checks to waive, which only GitHub's per-check reading
+# can match. GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
 # whole-pipeline absence --allow-no-pipeline covers. Refuse the combination
@@ -1062,8 +1070,8 @@ forgejo_default_merge_style() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending
-  local total=0 named=0 refusals='' mergeable_refusal=''
+  local json fields line red failed name uncovered missing unreported producers pending
+  local total=0 named=0 refusals='' mergeable_refusal='' before_update=${1:-false}
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_CHECKS_PENDING=false
@@ -1116,22 +1124,20 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! red=$(github_checks_not_green "$json"); then
+  if [ "$FM_PR_GITHUB_BEHIND" != true ] || [ "$UPDATE_BRANCH" != true ]; then
+    before_update=false
+  fi
+  if ! FM_PR_GITHUB_RED_WAIVERS=$(jq -nc --args '$ARGS.positional' -- "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}") \
+    || ! red=$(github_checks_not_green "$json" false "$FM_PR_GITHUB_RED_WAIVERS" "$before_update"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
   # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$json" true "$FM_PR_GITHUB_RED_WAIVERS"); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    [ "${#ALLOW_RED[@]}" -eq 0 ] || [ "${ALLOW_RED[0]}" != "$name" ] || continue
-    FM_PR_GITHUB_CHECKS_FAILED=true
-  done <<EOF
-$failed
-EOF
+  [ -z "$failed" ] || FM_PR_GITHUB_CHECKS_FAILED=true
   pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
     if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
     elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
@@ -1163,19 +1169,21 @@ EOF
   fi
 
   uncovered=''
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    covered=0
-    if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
-      for check in "${ALLOW_RED[@]}"; do
-        [ "$check" = "$name" ] && covered=1
-      done
-    fi
-    [ "$covered" -eq 1 ] || {
-      refusals="$refusals  - check '$name' is not green
+  while IFS= read -r line; do
+    case "$line" in
+      uncovered=*)
+        name=${line#uncovered=}
+        refusals="$refusals  - check '$name' is not green
 "
-      uncovered="${uncovered:+$uncovered, }$name"
-    }
+        uncovered="${uncovered:+$uncovered, }$name"
+        ;;
+      unused=*)
+        name=${line#unused=}
+        FM_PR_GITHUB_OTHER_REFUSAL=true
+        refusals="$refusals  - --allow-red check '$name' is absent or green at head $live_head
+"
+        ;;
+    esac
   done <<EOF
 $red
 EOF
@@ -1556,6 +1564,23 @@ require_current_away_authority() {
   fi
 }
 
+# The caller holds the task metadata lock and has verified the recorded PR
+# identity through fm_merge_authority_persist.
+persist_github_red_waivers() {
+  local record tmp
+  record=$(jq -nc --arg url "$URL" --arg head "$FM_PR_MERGE_HEAD" \
+    --argjson checks "$FM_PR_GITHUB_RED_WAIVERS" '{url: $url, head: $head, checks: $checks}') || return 1
+  tmp=$(mktemp "$STATE/.fm-pr-meta.XXXXXX") || return 1
+  # Operator metadata precedes the validated PR identity fields.
+  if printf 'merge_waived_red=%s\n' "$record" > "$tmp" \
+    && awk '!/^merge_waived_red=/' "$META" >> "$tmp" \
+    && mv -f -- "$tmp" "$META"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
 persist_accepted_merge_authority() {
   local status=0
   MERGE_META_LOCK=$(fm_meta_lock_path "$META") || return 1
@@ -1563,12 +1588,15 @@ persist_accepted_merge_authority() {
   fm_merge_authority_persist "$STATE" "$ID" "$META" \
     "$PROVIDER" "$PR_HOST" "$PR_PATH" "$PR_NUMBER" "$FM_PR_MERGE_AUTHORITY" \
     || status=1
+  if [ "$status" -eq 0 ] && [ "${#ALLOW_RED[@]}" -gt 0 ]; then
+    persist_github_red_waivers || status=1
+  fi
   fm_lock_release "$MERGE_META_LOCK" || status=1
   MERGE_META_LOCK=
   if [ "$status" -eq 0 ]; then
     return 0
   fi
-  printf 'actionable: the forge accepted the merge request for %s but its merge authority could not be persisted; the merge poll remains armed\n' \
+  printf 'actionable: the forge accepted the merge request for %s but its merge metadata could not be persisted; the merge poll remains armed\n' \
     "$URL" >&2
   return 1
 }
@@ -1795,7 +1823,7 @@ case "$PROVIDER" in
     mergeable_attempt=1
     while :; do
       mergeable_status=0
-      github_verify_mergeable || mergeable_status=$?
+      github_verify_mergeable true || mergeable_status=$?
       if [ "$mergeable_status" -eq 0 ]; then
         break
       fi
