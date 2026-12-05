@@ -326,17 +326,19 @@ fi
 # record, not the stopped pane or an old run, is the current state.
 PARK_RECORD=$STATE/$ID.review-park
 if [ -f "$PARK_RECORD" ]; then
+  PARK_REASON=review
+  [ -z "$(fm_meta_get "$PARK_RECORD" ci_check)" ] || PARK_REASON=CI
   PARK_PR=$(fm_meta_get "$PARK_RECORD" pr)
   PARK_HEAD=$(fm_meta_get "$PARK_RECORD" head)
   PARK_AT=$(fm_meta_get "$PARK_RECORD" parked_at)
   PARK_WHEN=$(date -u -r "$PARK_AT" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$PARK_AT" +%Y-%m-%dT%H:%MZ 2>/dev/null || printf '%s' "$PARK_AT")
   if [ -n "$(fm_meta_get "$PARK_RECORD" resume_error)" ]; then
-    emit blocked review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12}; the relaunch on review activity failed - run bin/fm-park.sh resume"
+    emit blocked review-park "parked on $PARK_REASON: PR $PARK_PR at ${PARK_HEAD:0:12}; the relaunch on review activity failed - run bin/fm-park.sh resume"
   fi
   if [ -n "$(fm_meta_get "$PARK_RECORD" pending)" ]; then
-    emit paused review-park "parking on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; the agent's stop is not yet confirmed"
+    emit paused review-park "parking on $PARK_REASON: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; the agent's stop is not yet confirmed"
   fi
-  emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped, relaunches on review activity"
+  emit paused review-park "parked on $PARK_REASON: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped, relaunches on review activity"
 fi
 
 # --- status log ------------------------------------------------------------
