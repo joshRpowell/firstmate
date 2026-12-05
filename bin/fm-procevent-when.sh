@@ -6,6 +6,7 @@
 #
 # Usage:
 #   fm-procevent-when.sh arm <name> [options] --condition <argv>... --action <argv>...
+#   FM_HOME=<waiting-home> fm-procevent-when.sh arm-pr <task-id> <https-change-url>
 #   fm-procevent-when.sh classify <result-file>
 #   fm-procevent-when.sh terminal <result-file>
 #   fm-procevent-when.sh source-id <name>
@@ -39,6 +40,12 @@
 #            flow; this primitive only automates the deterministic subset.
 #            The registered runner starts on the watcher's next cycle via
 #            `fm-procevent.sh reconcile`; arm never blocks on the condition.
+# arm-pr     Watch a dependency PR, merge request, or change from the waiting
+#            task's home. Poll once a minute and send a steering inbox message to
+#            that task's current launch on the first confirmed merge or close.
+#            The worker verifies the disposition and any separate readiness gate.
+#            Uses the normal when deadline, error budget and outcome handling.
+#            Prints the watch name for an early cancellation with retire <name>.
 # classify   Print the captured outcome class a handler should act on:
 #            fired, action-failed, condition-error, never-true, ambiguous,
 #            rejected, or unknown.
@@ -90,6 +97,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+EXPLICIT_HOME=${FM_HOME:-}
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 FM_ROOT_REAL=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || FM_ROOT_REAL=$FM_ROOT
@@ -102,12 +110,14 @@ FM_ROOT_REAL=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || FM_ROOT_REAL=$FM_ROOT
 . "$SCRIPT_DIR/fm-procevent-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
 
 WHEN_DIR="$STATE/when"
 OUTPUT_TAIL_BYTES=${FM_WHEN_OUTPUT_TAIL_BYTES:-8192}
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,72p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 2; }
 
 spec_file()  { printf '%s/%s.spec\n' "$WHEN_DIR" "$1"; }
 trust_file() { printf '%s/%s.trust\n' "$WHEN_DIR" "$1"; }
@@ -150,6 +160,65 @@ action_executable() {  # <argv-zero>: print the executable's absolute path
 }
 
 # --- arm ---------------------------------------------------------------------
+
+# Sample the local waiter, never the task that owns the dependency change.
+pr_wait_generation() {
+  local id=$1 meta="$STATE/$1.meta"
+  fm_task_id_path_safe "$id" && [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  case "$(fm_meta_get "$meta" kind)" in ship|scout) ;; *) return 1 ;; esac
+  [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 1
+  fm_meta_get "$meta" spawn_gen
+}
+
+cmd_arm_pr() {
+  local id=$1 url=$2 generation state_path digest name
+  [ -n "$EXPLICIT_HOME" ] || die "dependency watch requires an explicit FM_HOME for the waiting task"
+  generation=$(pr_wait_generation "$id") && [ -n "$generation" ] \
+    || die "dependency watch requires a local ship or scout with a recorded launch: $id"
+  fm_pr_url_parse "$url" || die "expected a supported HTTPS change URL"
+  state_path=$(fm_procevent_state_root_resolve "$STATE") || die "state directory is unavailable"
+  # Process-event claims are machine-wide, even for homes with matching task IDs.
+  digest=$(printf '%s\n' "$state_path" "$id" "$generation" "$url" | fm_pr_sha256 -)
+  [ "${#digest}" -eq 64 ] || die "cannot derive a dependency watch name"
+  name="pr-wait-${digest:0:48}"
+  cmd_arm "$name" --stable 1 \
+    --condition "$SCRIPT_DIR/fm-procevent-when.sh" _pr-condition "$id" "$generation" "$url" \
+    --action "$SCRIPT_DIR/fm-procevent-when.sh" _pr-notify "$id" "$generation" "$url"
+  printf 'watch name: %s\n' "$name"
+}
+
+# when's condition protocol distinguishes a pending change (1) from a forge
+# read that cannot establish its state (2). A retired launch settles as a no-op.
+cmd_pr_condition() {
+  local id=$1 generation=$2 url=$3
+  [ "$(pr_wait_generation "$id")" = "$generation" ] || return 0
+  fm_pr_url_parse "$url" || return 2
+  case "$FM_PR_PROVIDER" in
+    github)  fm_pr_github_read_record_with_gh_axi "$FM_PR_HOST" "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" ;;
+    gitlab)  fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" ;;
+    forgejo) fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" ;;
+    gerrit)  fm_pr_gerrit_read_record "$FM_PR_HOST" "$FM_PR_NUMBER" ;;
+  esac || { printf 'Could not read dependency state from %s\n' "$url"; return 2; }
+  if [ "$FM_PR_RECORD_MERGED" = true ]; then
+    return 0
+  fi
+  case "$FM_PR_RECORD_STATE" in
+    CLOSED|closed|ABANDONED) return 0 ;;
+    OPEN|open|opened|locked|NEW) return 1 ;;
+    *) printf 'Unrecognized dependency state from %s\n' "$url"; return 2 ;;
+  esac
+}
+
+cmd_pr_notify() {
+  local id=$1 generation=$2 url=$3
+  if [ "$(pr_wait_generation "$id")" != "$generation" ]; then
+    printf 'Dependency watch ended because its waiting launch changed or retired.\n'
+    return 0
+  fi
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_SEND_EXPECTED_SPAWN_GEN="$generation" \
+    "$SCRIPT_DIR/fm-send.sh" "$id" \
+      "Dependency watch observed a merge or close at $url. Verify its disposition and any remaining readiness condition, then update your pause or resume."
+}
 
 cmd_arm() {
   local name=${1-} sid interval=60 stable=2 deadline=604800
@@ -627,6 +696,9 @@ cmd_retire() {
 
 case "${1-}" in
   arm)       shift; cmd_arm "$@" ;;
+  arm-pr)    shift; [ "$#" -eq 2 ] || usage; cmd_arm_pr "$@" ;;
+  _pr-condition) shift; [ "$#" -eq 3 ] && [ -n "$2" ] || usage; cmd_pr_condition "$@" ;;
+  _pr-notify) shift; [ "$#" -eq 3 ] && [ -n "$2" ] || usage; cmd_pr_notify "$@" ;;
   run)       shift; [ "$#" -eq 1 ] || usage; cmd_run "$@" ;;
   classify)  shift; cmd_classify "$@" ;;
   terminal)  shift; cmd_terminal "$@" ;;

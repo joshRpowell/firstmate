@@ -484,6 +484,9 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # second mate's, runs only the append; the watcher capture is the backstop.
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
+PR_WAIT_COMMAND="FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE") bash $(shell_quote "$FM_ROOT/bin/fm-procevent-when.sh") arm-pr $(shell_quote "$ID") '<full HTTPS change URL>'"
+CREWMATE_PAUSE_INSTRUCTIONS+="   When pausing on a named dependency PR, append the pause with its full URL, then arm your own wake with \`$PR_WAIT_COMMAND\` before ending the turn."
+CREWMATE_PAUSE_INSTRUCTIONS+=$'\n   Keep the printed watch name and retire it if the wait is abandoned. If registration fails, keep an independent bounded forge wait or report the failure before going idle. On the inbox wake, verify the merge or close and any separate readiness condition.'
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
@@ -531,7 +534,8 @@ IFS= read -r -d '' WAIT_SECTION <<'EOF' || true
 # Waiting
 Every turn you take resends your whole context, so a wait must cost no turns.
 After you append `needs-decision:` or `blocked:`, end your turn at once: do not check the inbox, the status file, or anything else, because the answer arrives as a terminal message that starts your next turn.
-Wait on anything external - a pipeline gate, PR checks - with ONE blocking shell command that returns when the state changes: `no-mistakes axi run` or `respond` with `--wait`, `gh pr checks <pr> --watch`, or `until <condition>; do sleep 30; done` for anything else.
+For a named dependency PR, use the watch under Rules and end the turn after arming it.
+For other external waits - a pipeline gate, PR checks - use ONE blocking shell command that returns when the state changes: `no-mistakes axi run` or `respond` with `--wait`, `gh pr checks <pr> --watch`, or `until <condition>; do sleep 30; done` for anything else.
 Never spend turns on `sleep` followed by a status check, and never background a command in order to poll it.
 In Claude Code that `until` loop in a single Bash call is the sanctioned foreground wait: when the harness refuses a sleep-then-check command and points you at backgrounding instead, reissue the wait as the loop rather than accepting the background.
 Bound that command by what your harness lets one command run: in Pi pass the bash tool a `timeout` of at most 2700 seconds, because Pi sets none by default; in Claude Code pass the Bash tool its maximum `timeout` of 600000 ms, because its default is 2 minutes; in Codex keep waiting on a still-running command with empty `write_stdin` polls of up to 300000 ms; elsewhere pass your shell tool its largest timeout and assume at most 10 minutes.

@@ -151,8 +151,9 @@
 # fire-and-forget delivery deliberately arms neither mechanism. Internal
 # semantic callers may set FM_SEND_EXPECTED_SPAWN_GEN or
 # FM_SEND_EXPECTED_REMOTE_HOST to require that sampled identity to still match
-# during the final locked remote-route validation; unset or empty guards do not
-# change ordinary sends.
+# during final locked delivery validation. A spawn generation requires a
+# recorded task selector, so a missing task cannot fall through to endpoint
+# resolution. Unset or empty guards do not change ordinary sends.
 #
 # Decision closure (answerer-closes): pass --resolve-key <key> (repeatable,
 # before the message) when this send answers an open keyed needs-decision: or
@@ -425,6 +426,11 @@ fm_send_resolve_target() { # <raw-target>
     EXPECTED_LABEL=$(fm_backend_expected_label_of_selector "$raw" "$STATE")
     TARGET_SELECTOR=1
     return 0
+  fi
+
+  if [ -n "${FM_SEND_EXPECTED_SPAWN_GEN:-}" ]; then
+    echo "error: no recorded task selector for generation-guarded delivery to $raw" >&2
+    return 1
   fi
 
   case "$raw" in

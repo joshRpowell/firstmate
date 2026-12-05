@@ -1145,6 +1145,8 @@ test_ship_and_scout_teach_validation_round_pause() {
       FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
     fi
     brief="$home/data/$id/brief.md"
+    assert_grep "arm-pr '$id' '<full HTTPS change URL>'" "$brief" \
+      "$kind brief does not bind the dependency watch to its own task selector"
     assert_grep "your own validation round, which you declare once just before its blocking hold" "$brief" \
       "$kind brief did not teach workers to declare their validation-round wait before holding it"
     assert_grep "append \`paused [wait=job] [at=<epoch>]:\` once just before its first blocking command, then stay in the command" "$brief" \
@@ -1304,7 +1306,7 @@ test_inbox_listing_command_is_safe_on_empty_inbox() {
 }
 
 # Contract: a waiting worker spends no turns. A decision wait ends the turn, an
-# external wait sleeps in one bounded blocking shell command sized per harness,
+# named dependency watch owns its wake, and other external waits use one bounded command.
 # and a waiting worker neither polls its inbox nor polls a pipeline between holds.
 test_workers_wait_without_spending_turns() {
   local home id brief
@@ -1318,8 +1320,10 @@ test_workers_wait_without_spending_turns() {
   for id in brief-wait-ship brief-wait-scout; do
     brief="$home/data/$id/brief.md"
     assert_grep "end your turn at once" "$brief" "$id: a decision wait must end the turn"
-    assert_grep "with ONE blocking shell command that returns when the state changes" "$brief" \
-      "$id: an external wait must sleep in one blocking shell command"
+    assert_grep "For a named dependency PR, use the watch under Rules and end the turn after arming it" "$brief" \
+      "$id: a dependency wait must use its registered watch"
+    assert_grep "use ONE blocking shell command that returns when the state changes" "$brief" \
+      "$id: other external waits must sleep in one blocking shell command"
     assert_grep "gh pr checks <pr> --watch" "$brief" "$id: the CI wait primitive is missing"
     assert_grep "a \`timeout\` of at most 2700 seconds" "$brief" "$id: the Pi ceiling is missing"
     assert_grep "its maximum \`timeout\` of 600000 ms" "$brief" "$id: the Claude Code ceiling is missing"
@@ -1733,7 +1737,7 @@ test_branch_prefix_value_is_validated() {
 test_branch_prefix_command_is_shell_safe() {
   local home id prefix marker brief command repo branch
   home="$TMP_ROOT/branch-prefix-shell-safe-home"
-  marker="$TMP_ROOT/branch-prefix-shell-safe-marker"
+  marker='branch-prefix-shell-safe-marker'
   id='brief-branch-safe-g3'
   prefix="\$(touch\${IFS}$marker)"
   mkdir -p "$home/data"
@@ -1746,7 +1750,7 @@ test_branch_prefix_command_is_shell_safe() {
   repo="$TMP_ROOT/branch-prefix-shell-safe-repo"
   git init -q "$repo" || fail "could not initialize shell-safety fixture repository"
   ( cd "$repo" && eval "$command" ) || fail "generated branch-creation command did not run"
-  assert_absent "$marker" "generated branch command executed the prefix's command substitution"
+  assert_absent "$repo/$marker" "generated branch command executed the prefix's command substitution"
   branch=$(git -C "$repo" branch --show-current)
   [ "$branch" = "$prefix$id" ] \
     || fail "generated branch command did not create the literal configured branch (got '$branch')"

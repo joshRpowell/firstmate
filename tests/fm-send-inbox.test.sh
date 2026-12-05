@@ -542,6 +542,18 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+test_generation_guard_requires_recorded_selector() {
+  local dir err
+  dir=$(setup_case generation-guard)
+  err="$dir/send.err"
+  if run_send "$dir" "$err" FM_SEND_EXPECTED_SPAWN_GEN=original -- sess:fm-t1 "dependency finished"; then
+    fail "generation-guarded delivery must refuse an explicit endpoint"
+  fi
+  assert_contains "$(cat "$err")" "no recorded task selector" "the send explains why it refused"
+  [ ! -s "$dir/send.log" ] || fail "generation-guarded delivery typed into an explicit endpoint"
+  pass "fm-send inbox: generation-guarded delivery cannot fall through to an explicit endpoint"
+}
+
 test_text_steer_rides_inbox
 test_deep_home_doorbell_stays_short
 test_multiline_steer_is_legal
@@ -552,6 +564,7 @@ test_fire_and_forget_unlanded_ring_owes_one_retry
 test_fire_and_forget_retry_stays_off_without_the_flag
 test_harness_invocations_stay_typed
 test_explicit_target_stays_typed
+test_generation_guard_requires_recorded_selector
 test_key_path_never_touches_inbox
 test_secondmate_marker_and_enqueue_delivery
 test_post_enqueue_bookkeeping_failure_is_not_retryable
