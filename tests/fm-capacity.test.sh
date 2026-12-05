@@ -89,6 +89,24 @@ test_no_target_never_prints_constrained_line() {
   pass "the Constrained line is printed only when config/lane-capacity exists"
 }
 
+test_confirmed_ci_park_frees_a_lane() {
+  local home fakebin out
+  home=$(make_home ci-park 2 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-ci-park" 0.50 60 8 20971520)
+  printf '2\n' > "$home/config/lane-capacity"
+  printf 'pr=https://github.com/example/repo/pull/7\n' >> "$home/state/ship-0.meta"
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' 'ci_down=1' 'pending=1' > "$home/state/ship-0.review-park"
+  out=$(run_capacity "$home" "$fakebin")
+  assert_contains "$out" 'free_lanes=0 reason=full lanes=2' "a pending park still holds a lane"
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' 'ci_down=1' > "$home/state/ship-0.review-park"
+  out=$(run_capacity "$home" "$fakebin")
+  assert_contains "$out" 'free_lanes=1 reason=ok lanes=1' "a confirmed park frees a lane"
+  printf 'resuming=1\n' >> "$home/state/ship-0.review-park"
+  out=$(run_capacity "$home" "$fakebin")
+  assert_contains "$out" 'free_lanes=0 reason=full lanes=2' "a resuming worker holds a lane again"
+  pass "the home lane cap frees a confirmed CI park and counts an in-progress stop or relaunch"
+}
+
 test_target_yields_open_lanes_and_full() {
   local home fakebin out
   home=$(make_home target 2 1)
@@ -560,6 +578,7 @@ test_watcher_publishes_only_when_opted_in() {
 
 test_no_target_prints_counts_only
 test_no_target_never_prints_constrained_line
+test_confirmed_ci_park_frees_a_lane
 test_target_yields_open_lanes_and_full
 test_host_constraints_close_lanes
 test_unavailable_probes_degrade

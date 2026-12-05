@@ -81,7 +81,7 @@
 #   schema, generated_epoch (this host's clock), home ("main", or the id in
 #   .fm-secondmate-home), machine (the first readable beat's host, else the
 #   short host name),
-#   lanes {count, pr_ready (records with a pr= line), ids},
+#   lanes {count, pr_ready (counted records with a pr= line), ids},
 #   cap {target (number or null), status ok|none|invalid},
 #   projects (clone directory names under projects/),
 #   pressure {level ok|warn|critical|unknown, why[], basis beat|probe|none,
@@ -242,6 +242,11 @@ LANE_CONFIG="$CONFIG/lane-capacity"
 PUBLISHED="$STATE/lane-capacity.json"
 PROC_ROOT=${FM_PROC_ROOT_OVERRIDE:-/proc}
 
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-ci-down-lib.sh
+. "$SCRIPT_DIR/fm-ci-down-lib.sh"
+
 MEM_FREE_MIN_PCT=10
 DISK_FREE_MIN_MB=5120
 LANE_FOOTPRINT_GB=1
@@ -302,6 +307,7 @@ if [ "$have_jq" -eq 0 ]; then
 fi
 
 # --- lanes ------------------------------------------------------------------
+# Confirmed CI parks keep the record and copy, but consume no worker lane.
 lanes=0
 secondmates=0
 pr_ready=0
@@ -310,7 +316,7 @@ for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   if grep -qx 'kind=secondmate' "$meta" 2>/dev/null; then
     secondmates=$((secondmates + 1))
-  else
+  elif ! fm_ci_park_stopped "$meta"; then
     lanes=$((lanes + 1))
     lane_ids="$lane_ids$(basename "$meta" .meta)
 "
@@ -663,6 +669,7 @@ auto_lane_rows() {
   for meta in "$dir"/*.meta; do
     [ -f "$meta" ] || continue
     grep -qx 'kind=secondmate' "$meta" 2>/dev/null && continue
+    fm_ci_park_stopped "$meta" && continue
     id=$(basename "$meta" .meta)
     wt=$(sed -n 's/^worktree=//p' "$meta" 2>/dev/null | head -1)
     harness=$(sed -n 's/^harness=//p' "$meta" 2>/dev/null | head -1)

@@ -577,7 +577,7 @@ test_batch_reports_a_deferred_pair() {
   write_live "$home" live-a "$case_dir/project"
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a batch whose only pair was deferred did not exit with the deferral status: $out"
-  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project or this machine's lanes are at capacity, so it stays queued" \
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - admission deferred, so it stays queued" \
     "the batch did not report the deferral"
   assert_not_contains "$out" "batch: FAILED" "the batch reported a deferral as a failure"
   pass "a batch reports a capacity deferral as deferred, not failed"
@@ -715,6 +715,48 @@ test_lane_capacity_gate_refuses_an_unreadable_opt_in() {
   pass "a malformed lane capacity refuses spawns only when it asks for the gate, and one that cannot be read always refuses"
 }
 
+test_ci_down_gate_defers_fresh_ships_at_three_confirmed_parks() {
+  local case_dir home out rc=0 id pr before worktrees pane
+  case_dir=$(make_case ci-down ordinary spare repair recovered)
+  home="$case_dir/home"
+  printf 'project\tTests required\n' > "$home/config/ci-down-projects"
+  for id in 1 2 3; do
+    pr="https://github.com/example/repo/pull/$id"
+    write_live "$home" "parked-$id" "$case_dir/project" "pr=$pr"
+    printf '%s\n' "pr=$pr" 'ci_down=1' 'ci_check=Tests required' > "$home/state/parked-$id.review-park"
+    : > "$home/state/parked-$id.check.sh"
+  done
+  printf 'pending=1\n' >> "$home/state/parked-3.review-park"
+  out=$(spawn_ship "$case_dir" spare) || rc=$?
+  expect_code 0 "$rc" "two confirmed parks and a pending stop must allow a ship: $out"
+  sed '/^pending=/d' "$home/state/parked-3.review-park" > "$home/settled"
+  mv "$home/settled" "$home/state/parked-3.review-park"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" ordinary "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "three confirmed parks must defer a fresh ship: $out"
+  assert_contains "$out" '--ci-unblocking' "CI down gate must explain how to admit repair work"
+  assert_nothing_created "$case_dir" "$home" ordinary "$before" "$worktrees"
+  declare_capacity "$home" "project 1"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" repair "$case_dir/project" \
+    --mode no-mistakes --yolo off --ci-unblocking) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "CI repair must still respect project capacity: $out"
+  assert_contains "$out" "project project admits 1 worker" "the project cap must explain the deferral"
+  rm -f -- "$home/config/project-capacity"
+  pane=$(new_worktree "$case_dir" repair)
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$pane" repair "$case_dir/project" \
+    --mode no-mistakes --yolo off --ci-unblocking) || rc=$?
+  expect_code 0 "$rc" "CI repair must bypass only the CI incident gate: $out"
+  grep -qx 'ci_unblocking=1' "$home/state/repair.meta" || fail "CI repair lacked a durable tag"
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/3' 'ci_down=1' > "$home/state/parked-3.review-park"
+  out=$(spawn_ship "$case_dir" recovered) || rc=$?
+  expect_code 0 "$rc" "only two parked PRs remain blocked by the incident: $out"
+  pass "three confirmed CI parks defer ordinary launches without mutation and admit explicitly marked CI repair"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -734,3 +776,4 @@ test_orca_spawn_is_admitted_under_the_shared_project_lock
 test_lane_capacity_gate_is_opt_in
 test_lane_capacity_gate_defers_without_leaving_anything_behind
 test_lane_capacity_gate_refuses_an_unreadable_opt_in
+test_ci_down_gate_defers_fresh_ships_at_three_confirmed_parks

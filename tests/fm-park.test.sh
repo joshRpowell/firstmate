@@ -63,8 +63,12 @@ esac
 n=\$(( \$(cat "$world/gh.count" 2>/dev/null || echo 0) + 1 ))
 printf '%s\n' "\$n" > "$world/gh.count"
 [ ! -f "$world/gh.\$n.sh" ] || sh "$world/gh.\$n.sh"
-f="$world/gh.\$n.json"
-[ -f "\$f" ] || f=\$(ls "$world"/gh.*.json | sort -t. -k2 -n | tail -1)
+previous=\$n
+f="$world/gh.\$previous.json"
+while [ ! -f "\$f" ] && [ "\$previous" -gt 1 ]; do
+  previous=\$((previous - 1))
+  f="$world/gh.\$previous.json"
+done
 case "\$*" in
   *--paginate*)
     pages="$world/gh.\$n.pages.json"
@@ -1077,6 +1081,62 @@ test_tick_parks_clean_idle_lanes_only_when_opted_in() {
   pass "tick parks nothing without opt-in, reads nothing when opted out of cleanup too, never parks an unclean lane, and parks a clean idle one under config/park-on-review"
 }
 
+require_ci_check() {
+  printf '%s\n' '{"protected":true,"protection":{"required_status_checks":{"contexts":["ci"]}}}' > "$1/gh.branch.json"
+  printf 'project\tci\n' > "$1/config/ci-down-projects"
+}
+
+test_declared_ci_incident_parks_red_head_until_recovery() {
+  local w out check
+  w=$(make_world incident-red "$GH_URL")
+  require_ci_check "$w"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' mss=UNSTABLE
+  out=$(tick_and_report "$w" incident-red)
+  assert_contains "$out" "parked lane: on CI: PR $GH_URL" "tick must park the affected ready worker"
+  assert_equals 'lane exit' "$(cat "$w/control.log")" "same incident failure must not immediately restart the agent"
+  assert_contains "$(FM_HOME="$w" "$ROOT/bin/fm-crew-state.sh" lane)" 'parked on CI' "crew state must show the reason"
+  [ -f "$w/state/lane.check.sh" ] || fail "CI park lost the merge poll"
+  [ -z "$(run_park "$w" tick)" ] || fail "unchanged incident must stay quiet"
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" tick)
+  [ -z "$out" ] || fail "CI recovery must stay parked for review: $out"
+  [ -f "$w/state/lane.review-park" ] || fail "CI recovery removed the durable park"
+  check=$(grep '^ci_check=' "$w/state/lane.review-park" || true)
+  assert_equals '' "$check" "green and fully reported must leave the CI throttle"
+  assert_equals 'lane exit' "$(cat "$w/control.log")" "green recovery must leave the worker stopped"
+  pass "a confirmed incident parks a red required head, stays quiet and releases the throttle on full green"
+}
+
+test_ci_park_refuses_unrelated_failure_and_repair_workers() {
+  local w out rc=0
+  w=$(make_world incident-unrelated "$GH_URL")
+  require_ci_check "$w"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' \
+    'contexts=[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"}]'
+  out=$(run_park "$w" park lane --on-ci 2>&1) || rc=$?
+  expect_code 3 "$rc" "CI park hid an unrelated test failure: $out"
+  gh_fixture "$w/gh.1.json" rollup=null
+  printf 'ci_unblocking=1\n' >> "$w/state/lane.meta"
+  rc=0
+  out=$(run_park "$w" park lane --on-ci 2>&1) || rc=$?
+  expect_code 3 "$rc" "CI park hid a CI repair worker: $out"
+  assert_absent "$w/control.log" "a refused CI park stopped the worker"
+  pass "CI parking refuses unrelated red checks and explicitly tagged repair workers"
+}
+
+test_ci_park_accepts_missing_required_check_and_reacts_to_new_failure() {
+  local w out
+  w=$(make_world incident-missing "$GH_URL")
+  require_ci_check "$w"
+  gh_fixture "$w/gh.1.json" rollup=null
+  out=$(run_park "$w" park lane --on-ci 2>&1) || fail "a missing required check did not park: $out"
+  rm -f "$w/control.log"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"' \
+    'contexts=[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"}]'
+  expect_relaunch "$w" incident-new-failure "checks are failing"
+  pass "a declared missing required check parks and an unrelated red check relaunches"
+}
+
 test_land_requires_opt_in_but_always_cleans_parked() {
   local w out rc
   w=$(make_world land-off "$GH_URL")
@@ -1358,6 +1418,9 @@ fm_test_run \
   test_failed_relaunch_keeps_record_and_stops_retrying \
   test_closed_pr_is_reported_once \
   test_tick_parks_clean_idle_lanes_only_when_opted_in \
+  test_declared_ci_incident_parks_red_head_until_recovery \
+  test_ci_park_refuses_unrelated_failure_and_repair_workers \
+  test_ci_park_accepts_missing_required_check_and_reacts_to_new_failure \
   test_land_requires_opt_in_but_always_cleans_parked \
   test_land_queue_fails_when_cleanup_request_cannot_be_written \
   test_land_report_keeps_lost_pool_slot_details \

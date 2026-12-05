@@ -1031,6 +1031,16 @@ A worker started with instructions from before the tag writes no tag, so its own
 While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
 
+## CI-down build gate
+
+During a confirmed GitHub CI incident, add the affected project and required check names to the home-local `config/ci-down-projects` file.
+For example, `printf 'example-project\tTests required\n' >> config/ci-down-projects` covers the required check named `Tests required` in the `example-project` clone.
+Repeat the project for each affected check and remove those lines once CI can run again.
+The watcher can stop a ready worker after it verifies the incident blocks the current PR head, freeing a home lane while retaining the working copy and merge poll.
+Three confirmed parks defer fresh PR-based ships for the same project in this home.
+Dispatch incident repair with `bin/fm-spawn.sh --ci-unblocking` and the usual ship arguments.
+The incident format and admission rule are owned by [`bin/fm-ci-down-lib.sh`](../bin/fm-ci-down-lib.sh), and [`bin/fm-park.sh`](../bin/fm-park.sh) owns the park and recovery procedure.
+
 ## PR registration scan (config/pr-register-scan)
 
 The optional local, gitignored `config/pr-register-scan` presence flag opts this home into recording, without the supervisor, each PR a task reports.

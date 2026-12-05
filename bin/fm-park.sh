@@ -5,7 +5,7 @@
 #
 # Usage:
 #   fm-park.sh gate <task-id> [--expect-head <sha>]
-#   fm-park.sh park <task-id>
+#   fm-park.sh park <task-id> [--on-ci]
 #   fm-park.sh resume <task-id> --trigger <text>
 #   fm-park.sh land <task-id> [--if-eligible] [--detach]
 #   fm-park.sh tick
@@ -73,6 +73,16 @@
 # confirmed, because a relaunch replaces the agent, and crew state reads it as
 # parking. Each tick promotes a pending record to parked once its agent is
 # confirmed dead and drops it only if still alive after the stop timeout.
+#
+# --on-ci keeps the same stop preconditions and substitutes a verified CI
+# incident for the green-check condition. The current GitHub head must have a
+# declared required check missing or settled red, with a complete check read
+# and no unrelated settled red check. CI repair ships are ineligible. Tick
+# tries this for projects named in config/ci-down-projects. A confirmed CI
+# park frees a home lane and counts toward CI-down build admission until the
+# check recovers or the declaration is removed. A green, fully reported head
+# stays parked awaiting review. An unrelated error or review activity still
+# relaunches the worker. GitLab retains its ordinary review-parking behavior.
 #
 # resume writes a note naming the PR, the parked head and the trigger, then runs
 # bin/fm-control.sh relaunch --note-file, which starts a fresh agent of the
@@ -169,6 +179,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-ci-down-lib.sh
+. "$SCRIPT_DIR/fm-ci-down-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -306,6 +318,18 @@ record_write() {  # <id> <key=value>...
   fi
 }
 
+# Change one field or remove it when no value is supplied. The lane lock
+# serializes this with park, resume and land.
+record_patch() {  # <id> <key> [value]
+  local id=$1 key=$2 line
+  local -a fields=()
+  while IFS= read -r line; do
+    case "$line" in "$key="*) ;; *) fields+=("$line") ;; esac
+  done < "$(record_path "$id")" || return 1
+  [ "$#" -lt 3 ] || fields+=("$key=$3")
+  record_write "$id" ${fields[@]+"${fields[@]}"}
+}
+
 status_append() {  # <id> <line>
   printf '%s\n' "$2" >> "$STATE/$1.status"
 }
@@ -339,6 +363,7 @@ GITHUB_NORMALIZE='
       state: ($p.state | ascii_downcase),
       draft: ($p.isDraft == true),
       head: $p.headRefOid,
+      checks_complete: ($r == null or $r.contexts.pageInfo.hasNextPage == false),
       merge_status: ($p.mergeStateStatus // "UNKNOWN"),
       conflict: (if $p.mergeable == "CONFLICTING" or $p.mergeStateStatus == "DIRTY" then "conflict"
                  elif $p.mergeStateStatus == "BEHIND" then "behind"
@@ -405,30 +430,28 @@ GITLAB_NORMALIZE='
            touched: (.updated_at // .created_at), on_head: false, approval_only: false}]
     }'
 
-# The required checks of the PR's base branch that have not reported on its
-# head, as a JSON array, read with the same required-check reading
-# bin/fm-pr-merge.sh does; fails when any requirement cannot be read.
-github_required_unreported() {  # <graphql-json>
-  local raw=$1 base head rollup secs missing
+# Read branch requirements through the merge gate's existing forge helpers.
+github_requirements() {  # <graphql-json>
+  local raw=$1 base head rollup secs
   base=$(printf '%s' "$raw" | jq -er '.data.repository.pullRequest.baseRefName | select(type == "string" and length > 0)') || return 1
   head=$(printf '%s' "$raw" | jq -r '.data.repository.pullRequest.headRefOid')
   rollup=$(printf '%s' "$raw" | jq -c '{statusCheckRollup: (.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])}') || return 1
   secs=$(step_secs "$READ_SECS") || return 1
-  # shellcheck disable=SC2016
-  missing=$(fm_run_timed "$secs" bash -c '
+  fm_run_timed "$secs" bash -c '
     . "$1/fm-pr-lib.sh"
     PR_OWNER=$2 PR_REPO=$3
-    github_read_required_contexts "$4" && github_read_required_producers "$5" \
-      && github_required_checks_missing "$6" "$FM_PR_GITHUB_REQUIRED" "$FM_PR_GITHUB_PRODUCERS"' \
-    _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$base" "$head" "$rollup" 2>/dev/null) || return 1
-  printf '%s' "$missing" | jq -Rsc 'split("\n") | map(select(length > 0))'
+    github_read_required_contexts "$4" && github_read_required_producers "$5" || exit 1
+    missing=$(github_required_checks_missing "$6" "$FM_PR_GITHUB_REQUIRED" "$FM_PR_GITHUB_PRODUCERS") || exit 1
+    jq -c --arg missing "$missing" \
+      "{required: map(.context) | unique, required_missing: (\$missing | split(\"\\n\") | map(select(length > 0)))}" \
+      <<< "$FM_PR_GITHUB_REQUIRED"' \
+    _ "$SCRIPT_DIR" "$FM_PR_OWNER" "$FM_PR_REPO" "$base" "$head" "$rollup" 2>/dev/null
 }
 
-# snapshot <pr-url> [--required]: --required adds required_missing, the GitHub
-# required checks not yet reported on the head (null when unreadable), which
-# only the gate reads.
+# --required adds GitHub branch requirements, missing checks (null on an
+# unreadable requirement), and settled red check names.
 snapshot() {  # <pr-url> [--required]
-  local url=$1 raw mr discussions enc secs snap missing complete rollup red
+  local url=$1 raw mr discussions enc secs snap requirements complete rollup red
   fm_pr_url_parse "$url" || return 1
   case "$FM_PR_PROVIDER" in
     github)
@@ -450,8 +473,10 @@ snapshot() {  # <pr-url> [--required]
       red=$(github_checks_not_green "$rollup") || return 1
       snap=$(printf '%s' "$raw" | jq -c --argjson checks_green "$([ -z "$red" ] && echo true || echo false)" "$GITHUB_NORMALIZE" 2>/dev/null) || return 1
       [ "${2-}" = --required ] || { printf '%s\n' "$snap"; return 0; }
-      missing=$(github_required_unreported "$raw") || missing=null
-      printf '%s' "$snap" | jq -c --argjson m "$missing" '. + {required_missing: $m}'
+      requirements=$(github_requirements "$raw") || requirements='{"required_missing":null}'
+      red=$(github_checks_not_green "$rollup" true) || return 1
+      printf '%s' "$snap" | jq -c --argjson requirements "$requirements" --arg red "$red" \
+        '. + $requirements + {settled_red: ($red | split("\n") | map(select(length > 0)))}'
       ;;
     gitlab)
       command -v glab >/dev/null 2>&1 || return 1
@@ -481,10 +506,22 @@ snapshot() {  # <pr-url> [--required]
 
 JQ_TIME='def ts: if . == null then null else (try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null) end;'
 
-GATE_PROGRAM="$JQ_TIME"'
+# Only an explicit confirmed incident plus matching current required check
+# evidence may substitute for green. Other terminal failures need attention.
+CI_CHECK_PROGRAM='
+  def incident_check:
+    if .provider == "github" and .checks_complete and .required_missing != null
+       and (.settled_red - $outage | length) == 0
+       and (.ci != "failure" or (.settled_red | length) > 0)
+    then .required as $required | (.required_missing + .settled_red | unique)
+       | map(. as $check | select(($required | index($check)) and ($outage | index($check))))
+       | first // ""
+    else "" end;'
+GATE_PROGRAM="$JQ_TIME$CI_CHECK_PROGRAM"'
   def isbot: .bot or (.author | test("\\[bot\\]$")) or (.author | test("^(group|project)_[0-9]+_bot_"))
     or (.author as $a | any($bots[]; . == $a));
   . as $s
+  | incident_check as $ci_check
   | ($s.pushed_at | ts) as $pushed
   | ([($s.ci_done_at | ts), $pushed] | map(select(. != null)) | max) as $anchor
   | ([$s.activity[] | select(isbot) | .author] | unique) as $seen
@@ -499,8 +536,9 @@ GATE_PROGRAM="$JQ_TIME"'
        elif $s.conflict == "behind" then "the branch is behind its base"
        elif $s.conflict == "unknown" then "mergeability is not computed yet (\($s.merge_status))" else empty end),
       (if $s.blocked_other != null then "the forge reports merge status \($s.blocked_other)" else empty end),
-      (if $s.ci != "success" then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
-      (if ($s | has("required_missing") | not) then empty
+      (if $on_ci and $ci_check == "" then "no configured CI incident is blocking this head"
+       elif ($on_ci | not) and $s.ci != "success" then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
+      (if $on_ci or ($s | has("required_missing") | not) then empty
        elif $s.required_missing == null then "the required checks of the base branch could not be read"
        elif ($s.required_missing | length) > 0 then "required check(s) \($s.required_missing | join(", ")) have not reported on head \($s.head[0:12])"
        else empty end),
@@ -512,15 +550,17 @@ GATE_PROGRAM="$JQ_TIME"'
        elif ($seen | length) > 0 then "automated reviewers (\($seen | join(", "))) have not submitted a review of this head; quiet window \($left)s left"
        else "no automated reviewer has submitted a review of this head; quiet window \($left)s left" end)
     ]
-  | {clean: (length == 0), head: $s.head, reasons: .}'
+  | {clean: (length == 0), head: $s.head, ci_check: $ci_check, reasons: .}'
 
-TRIGGER_PROGRAM="$JQ_TIME"'
+TRIGGER_PROGRAM="$JQ_TIME$CI_CHECK_PROGRAM"'
   . as $s
+  | incident_check as $ci_check
   | {
       state: $s.state,
+      recovered: ($s.ci == "success" and $s.required_missing == [] and $s.checks_complete),
       triggers: [
         (if $s.head != $head then "the head moved to \($s.head[0:12])" else empty end),
-        (if $s.ci == "failure" then "checks are failing on \($s.head[0:12])" else empty end),
+        (if $s.ci == "failure" and $ci_check == "" and ($ci_park | not or $s.required_missing != null or ($outage | length) == 0) then "checks are failing on \($s.head[0:12])" else empty end),
         (if $s.changes_requested then "changes were requested" else empty end),
         (if $s.conflict == "conflict" then "the PR has merge conflicts" else empty end),
         (if $s.threads_unresolved > 0 then "\($s.threads_unresolved) review thread(s) unresolved" else empty end),
@@ -531,17 +571,30 @@ TRIGGER_PROGRAM="$JQ_TIME"'
       ]
     }'
 
-# gate_eval <id> <expect-head> prints the gate result JSON; returns 1 when the
-# forge cannot be read.
-gate_eval() {  # <id> <expect-head>
-  local id=$1 expect=$2 pr snap bots
+# List the project incident checks for an ordinary publish lane.
+outage_for_meta() {  # <meta-file>
+  [ "$(fm_meta_get "$1" ci_unblocking)" != 1 ] || return 0
+  fm_ci_down_checks "$CONFIG" "$(fm_meta_get "$1" project)"
+}
+
+evaluate_snapshot() {  # <snapshot> <expect-head> [--on-ci <newline-separated-checks>]
+  local bots on_ci=false
+  bots=$(review_bots_json) || return 1
+  [ "${3-}" != --on-ci ] || on_ci=true
+  printf '%s' "$1" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
+    --arg expect "$2" --argjson bots "$bots" --argjson on_ci "$on_ci" \
+    --arg checks "${4-}" '($checks | split("\n") | map(select(length > 0))) as $outage | '"$GATE_PROGRAM"
+}
+
+gate_eval() {  # <id> <expect-head> [--on-ci]
+  local id=$1 pr snap checks=''
   pr=$(fm_meta_get "$STATE/$id.meta" pr)
   [ -n "$pr" ] || return 1
+  if [ "${3-}" = --on-ci ]; then
+    checks=$(outage_for_meta "$STATE/$id.meta") || return 1
+  fi
   snap=$(snapshot "$pr" --required) || return 1
-  [ -n "$snap" ] || return 1
-  bots=$(review_bots_json) || return 1
-  printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
-    --arg expect "$expect" --argjson bots "$bots" "$GATE_PROGRAM"
+  evaluate_snapshot "$snap" "$2" "${3-}" "$checks"
 }
 
 gate_print() {  # <gate-json>; returns 0 clean, 3 unclean
@@ -638,24 +691,28 @@ slot_lease() {  # <id>
 }
 
 cmd_park() {
-  local id=${1-} why result head local_head pr lease parked_at out rc=0 line inbox_lock
-  task_id_ok "$id" || die "usage: fm-park.sh park <task-id>" 2
+  local id=${1-} mode=${2-} why result head local_head pr lease parked_at out rc=0 line inbox_lock reason label
+  local wt dirty
+  local -a fields
+  if ! task_id_ok "$id" || [ "$#" -gt 2 ] || { [ -n "$mode" ] && [ "$mode" != --on-ci ]; }; then
+    die "usage: fm-park.sh park <task-id> [--on-ci]" 2
+  fi
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
   why=$(park_preflight "$id") || die "refusing to park $id: $why"
-  result=$(gate_eval "$id" "") || die "refusing to park $id: its PR could not be read from the forge"
+  pr=$(fm_meta_get "$STATE/$id.meta" pr)
+  result=$(gate_eval "$id" "" "$mode") || die "refusing to park $id: its PR could not be read from the forge"
   if ! gate_print "$result" > "$PARK_TMP/gate" ; then
     die "refusing to park $id: $(sed 's/^unclean: //' "$PARK_TMP/gate" | paste -sd ';' - | sed 's/;/; /g')" 3
   fi
   head=$(printf '%s' "$result" | jq -r .head)
   local_head=$(git -C "$(fm_meta_get "$STATE/$id.meta" worktree)" rev-parse HEAD 2>/dev/null || true)
   [ "$local_head" = "$head" ] || die "refusing to park $id: the local copy is at ${local_head:0:12}, the PR head is ${head:0:12}"
-  pr=$(fm_meta_get "$STATE/$id.meta" pr)
   lease=$(slot_lease "$id") || die "refusing to park $id: its pool slot could not be leased durably"
   # Review activity after this moment relaunches the lane once it is parked.
   parked_at=$(date +%s)
   # The verdict above is already history: read the forge once more, bound to
   # the head just verified, immediately before anything is stopped.
-  if ! result=$(gate_eval "$id" "$head") || ! gate_print "$result" > "$PARK_TMP/gate"; then
+  if ! result=$(gate_eval "$id" "$head" "$mode") || ! gate_print "$result" > "$PARK_TMP/gate"; then
     die "refusing to park $id: the re-check before stopping was not clean ($(sed 's/^unclean: //' "$PARK_TMP/gate" 2>/dev/null | paste -sd ';' - | sed 's/;/; /g'))" 3
   fi
   inbox_lock=$(fm_task_inbox_delivery_lock_path "$STATE" "$id")
@@ -668,18 +725,32 @@ cmd_park() {
   fi
   # Written before the stop and marked pending, so a park that dies after the
   # stop still leaves the lane watched; the next tick settles it.
-  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "pending=1" \
+  reason="on review: PR $pr clean at ${head:0:12}"
+  label="PR $pr clean at ${head:0:12}"
+  fields=("pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease")
+  if [ "$mode" = --on-ci ]; then
+    wt=$(fm_meta_get "$STATE/$id.meta" worktree)
+    dirty=$(git -C "$wt" status --porcelain 2>/dev/null) ||
+      die "refusing to park $id: its local copy could not be checked again"
+    [ -z "$dirty" ] && [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] &&
+      [ "$(fm_meta_get "$STATE/$id.meta" pr)" = "$pr" ] && [ -f "$STATE/$id.check.sh" ] ||
+      die "refusing to park $id: its local copy or PR registration changed"
+    fields+=("ci_down=1" "ci_check=$(printf '%s' "$result" | jq -r .ci_check)")
+    reason="on CI: PR $pr at ${head:0:12} awaits a required check affected by the declared incident"
+    label="$reason"
+  fi
+  record_write "$id" "${fields[@]}" "pending=1" \
     || die "refusing to park $id: its park record could not be written"
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" exit 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     die "refusing to park $id: the agent could not be stopped: $(printf '%s\n' "$out" | tail -1); the next tick settles its pending park record"
   fi
-  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" \
+  record_write "$id" "${fields[@]}" \
     || die "$id: the agent was stopped but its park record could not be marked parked; the next tick settles it"
-  line="paused [at=$(date +%s)]: parked on review: PR $pr clean at ${head:0:12}; agent stopped, relaunches on review activity"
+  line="paused [at=$(date +%s)]: parked $reason; agent stopped, watched by fm-park"
   status_append "$id" "$line"
   fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
-  printf 'parked %s: PR %s clean at %s; agent stopped\n' "$id" "$pr" "${head:0:12}"
+  printf 'parked %s: %s; agent stopped\n' "$id" "$label"
 }
 
 # --- resume ----------------------------------------------------------------
@@ -697,17 +768,19 @@ cmd_resume() {
   head=$(record_get "$id" head)
   note="$PARK_TMP/note"
   {
-    printf 'This lane was parked on review: PR %s was clean and ready to merge at head %s, so its previous agent was stopped.\n' "$pr" "$head"
+    printf 'The previous agent was stopped while PR %s at head %s was parked.\n' "$pr" "$head"
     printf 'You are a fresh agent relaunched in the same local copy on the same branch because: %s.\n' "$trigger"
     printf 'Read the PR and its new review activity, address it on this branch, then report again exactly as your instructions define done.\n'
   } > "$note"
   # Written before the launch, so the fresh worker's own reports always follow
   # it; while the record stays, crew state still reads the record, not this.
+  if [ "$(record_get "$id" ci_down)" = 1 ]; then
+    record_patch "$id" resuming 1 || die "$id: could not mark its CI park as resuming"
+  fi
   status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    record_write "$id" "pr=$pr" "head=$head" "parked_at=$(record_get "$id" parked_at)" \
-      "slot_leased=$(record_get "$id" slot_leased)" "resume_error=$(date +%s)" || true
+    record_patch "$id" resume_error "$(date +%s)" || true
     printf 'relaunch-failed %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)"
     return 1
   fi
@@ -805,7 +878,7 @@ closed_once() {  # <id> <pr>
 }
 
 watch_parked() {  # <id>
-  local id=$1 pr head parked snap result state triggers
+  local id=$1 pr head parked snap result state triggers check outage='' ci_park=false
   ! lane_busy "$id" || return 0
   if [ -n "$(record_get "$id" pending)" ]; then
     ( LOCKS_HELD=; trap release_locks EXIT; settle_pending "$id" ) || true
@@ -817,35 +890,71 @@ watch_parked() {  # <id>
   head=$(record_get "$id" head)
   parked=$(record_get "$id" parked_at)
   case "$parked" in ''|*[!0-9]*) return 0 ;; esac
-  snap=$(snapshot "$pr") || return 0
-  result=$(printf '%s' "$snap" | jq -c --arg head "$head" --argjson parked "$parked" "$TRIGGER_PROGRAM") || return 0
+  check=$(record_get "$id" ci_check)
+  if [ -n "$check" ]; then
+    ci_park=true
+    outage=$(outage_for_meta "$STATE/$id.meta") || return 0
+    snap=$(snapshot "$pr" --required) || return 0
+  else
+    snap=$(snapshot "$pr") || return 0
+  fi
+  result=$(printf '%s' "$snap" | jq -c --arg head "$head" --argjson parked "$parked" \
+    --arg checks "$outage" --argjson ci_park "$ci_park" \
+    '($checks | split("\n") | map(select(length > 0))) as $outage | '"$TRIGGER_PROGRAM") || return 0
   state=$(printf '%s' "$result" | jq -r .state)
   case "$state" in
     merged) return 0 ;;
     closed) closed_once "$id" "$pr"; return 0 ;;
   esac
   triggers=$(printf '%s' "$result" | jq -r '.triggers | join("; ")')
-  [ -n "$triggers" ] || return 0
-  action_start "$id" resume --trigger "$triggers"
+  if [ -n "$triggers" ]; then
+    action_start "$id" resume --trigger "$triggers"
+  elif [ "$ci_park" = true ] && [ "$(printf '%s' "$result" | jq -r .recovered)" = true ]; then
+    (
+      LOCKS_HELD=
+      trap release_locks EXIT
+      lock_try "$(lane_lock "$id")" || exit 0
+      [ "$(record_get "$id" head)" = "$head" ] &&
+        [ "$(record_get "$id" pr)" = "$pr" ] &&
+        [ "$(record_get "$id" parked_at)" = "$parked" ] &&
+        [ -z "$(record_get "$id" resume_error)" ] || exit 0
+      record_patch "$id" ci_check
+    ) || true
+  fi
 }
 
 watch_unparked() {  # <id>
-  local id=$1 meta pr snap state result
+  local id=$1 meta pr snap state result outage='' idle_secs
   meta="$STATE/$id.meta"
   [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 0
   pr=$(fm_meta_get "$meta" pr)
   [ -n "$pr" ] && [ -f "$STATE/$id.check.sh" ] || return 0
   [ ! -e "$(record_path "$id")" ] || return 0
-  snap=$(snapshot "$pr") || return 0
+  if [ -e "$CONFIG/ci-down-projects" ]; then
+    outage=$(outage_for_meta "$meta") || return 0
+  fi
+  if [ -n "$outage" ]; then
+    snap=$(snapshot "$pr" --required) || return 0
+  elif [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ]; then
+    snap=$(snapshot "$pr") || return 0
+  else
+    return 0
+  fi
   state=$(printf '%s' "$snap" | jq -r .state)
   [ "$state" != closed ] || { closed_once "$id" "$pr"; return 0; }
-  [ "$state" = open ] && [ -e "$CONFIG/park-on-review" ] || return 0
+  [ "$state" = open ] && { [ -n "$outage" ] || [ -e "$CONFIG/park-on-review" ]; } || return 0
   ! lane_busy "$id" || return 0
-  local idle_secs
   idle_secs=$(step_secs "$READ_SECS") || return 0
   fm_run_timed "$idle_secs" "$SCRIPT_DIR/fm-park.sh" idle-check "$id" >/dev/null 2>&1 || return 0
-  result=$(printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
-    --arg expect "" --argjson bots "$(review_bots_json)" "$GATE_PROGRAM") || return 0
+  if [ -n "$outage" ]; then
+    result=$(evaluate_snapshot "$snap" "" --on-ci "$outage") || return 0
+    if [ "$(printf '%s' "$result" | jq -r .clean)" = true ]; then
+      action_start "$id" park --on-ci
+      return 0
+    fi
+  fi
+  [ -e "$CONFIG/park-on-review" ] || return 0
+  result=$(evaluate_snapshot "$snap" "") || return 0
   [ "$(printf '%s' "$result" | jq -r .clean)" = true ] || return 0
   action_start "$id" park
 }
@@ -863,8 +972,7 @@ settle_pending() {  # <id>
     "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" 2>/dev/null) || true
   case "$alive" in
     dead)
-      record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \
-        "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)" ;;
+      record_patch "$id" pending ;;
     alive)
       parked_at=$(record_get "$id" parked_at)
       [[ "$parked_at" =~ ^[0-9]+$ ]] || return 0
@@ -897,7 +1005,8 @@ cmd_tick() {
   local rec id meta any=0
   local -a parked=() unparked=()
   for rec in "$STATE"/*.review-park "$STATE"/*.review-park-land "$STATE"/.review-park-report-*; do [ -e "$rec" ] && any=1 && break; done
-  [ "$any" = 1 ] || [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ] || return 0
+  [ "$any" = 1 ] || [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ] ||
+    [ -e "$CONFIG/ci-down-projects" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
   lock_try "$STATE/.review-park-tick.lock" || return 0
   DEADLINE=$(( $(date +%s) + TICK_SECS ))
@@ -925,7 +1034,7 @@ cmd_tick() {
   DEADLINE=$(( $(date +%s) + (TICK_SECS + 1) / 2 ))
   lines+=$(visit_lanes "$STATE/.review-park-tick-next" watch_parked ${parked[@]+"${parked[@]}"})$'\n' || true
   DEADLINE=$full_deadline
-  if [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ]; then
+  if [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ] || [ -e "$CONFIG/ci-down-projects" ]; then
     for meta in "$STATE"/*.meta; do
       [ -e "$meta" ] || continue
       id=$(basename "$meta" .meta)
