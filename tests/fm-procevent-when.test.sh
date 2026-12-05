@@ -646,4 +646,87 @@ assert_grep 'status: fired' "$RESULT" \
 assert_grep 'v2 ran against' "$RESULT" "the fired action ran the rebound (v2) bytes, not a rejection from a torn read"
 pass "the fire-time reload never observes rebind_one's spec/trust publish mid-rename"
 
+# Exercise registration and the real inbox send under a runner. A fake forge
+# serves only a different repository, and the doorbell stays on a stub backend.
+PR_FIXTURE="$TMP_ROOT/pr-fixture"
+mkdir -p "$PR_FIXTURE"
+cat > "$PR_FIXTURE/gh-axi" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = 'pr view 66 --repo other-org/dependency' ] || exit 2
+printf 'state: %s\n' "$FM_TEST_PR_STATE"
+SH
+cat > "$PR_FIXTURE/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) printf 'fm-waiter\n' ;;
+  display-message)
+    case "${@: -1}" in
+      '#{pane_current_command}') printf 'claude\n' ;;
+      *cursor_y*) printf '1\n' ;;
+    esac
+    ;;
+  send-keys)
+    for arg do
+      case "$arg" in *'Firstmate instruction waiting'*) printf '%s\n' "$arg" >> "$FM_TEST_PR_RING" ;; esac
+    done
+    ;;
+esac
+SH
+chmod +x "$PR_FIXTURE/gh-axi" "$PR_FIXTURE/tmux"
+PR_URL=https://github.com/other-org/dependency/pull/66
+
+for disposition in MERGED CLOSED; do
+  H="$TMP_ROOT/pr-${disposition}"; new_home "$H"
+  fm_write_meta "$H/state/waiter.meta" kind=ship spawn_gen=same-generation window=sess:fm-waiter harness=claude
+  printf 'paused: Waiting for %s\n' "$PR_URL" > "$H/state/waiter.status"
+  out=$(when "$H" arm-pr waiter "$PR_URL") || fail "could not arm dependency watch"
+  name=$(sed -n 's/^watch name: //p' <<< "$out")
+  SID="when-$name"
+  if [ "$disposition" = MERGED ]; then
+    first_pr_source=$SID
+  else
+    [ "$SID" != "$first_pr_source" ] || fail "matching tasks in separate homes share a claim"
+  fi
+  if PATH="$PR_FIXTURE:$PATH" FM_TEST_PR_STATE=OPEN \
+      when "$H" _pr-condition waiter same-generation "$PR_URL"; then
+    fail "an open change must keep the condition pending"
+  else
+    [ "$?" -eq 1 ] || fail "an open change must be a clean false, not a read error"
+  fi
+  if PATH="$PR_FIXTURE:$PATH" FM_TEST_PR_STATE=UNKNOWN \
+      when "$H" _pr-condition waiter same-generation "$PR_URL"; then
+    fail "an unreadable change must not end the wait"
+  else
+    [ "$?" -eq 2 ] || fail "an unreadable change must enter the runner's error path"
+  fi
+  PATH="$PR_FIXTURE:$PATH" FM_TEST_PR_STATE="$disposition" FM_TEST_PR_RING="$H/ring" \
+    pe "$H" reconcile >/dev/null || fail "could not reconcile dependency watch"
+  wait_for_result "$H" "$SID" || fail "no terminal dependency outcome was captured"
+  RESULT=$(first_result "$H" "$SID")
+  assert_grep 'status: fired' "$RESULT" "terminal dependency runs the action"
+  assert_grep "$PR_URL" "$H/state/waiter.inbox/001.msg" "the worker inbox receives the exact dependency URL"
+  assert_grep 'Verify its disposition' "$H/state/waiter.inbox/001.msg" "the inbox does not claim that a closed PR merged"
+  [ -s "$H/ring" ] || fail "the inbox write did not ring the waiting worker: $(cat "$RESULT")"
+  assert_no_regex '^pr=' "$H/state/waiter.meta" "dependency watch cannot record a delivery PR"
+  grep -q '^paused:' "$H/state/waiter.status" || fail "only the worker resolves its pause"
+  pe "$H" reconcile >/dev/null || fail "could not replay dependency reconciliation"
+  assert_absent "$H/state/waiter.inbox/002.msg" "reconciliation does not repeat delivery"
+done
+
+H="$TMP_ROOT/pr-replaced"; new_home "$H"
+fm_write_meta "$H/state/fm-waiter.meta" kind=scout spawn_gen=original
+if when "$H" arm-pr fm-waiter 'https://github.com/other-org/dependency' >/dev/null 2>&1; then
+  fail "a repository URL must not register a dependency watch"
+fi
+out=$(when "$H" arm-pr fm-waiter "$PR_URL") || fail "could not arm dependency watch"
+SID="when-$(sed -n 's/^watch name: //p' <<< "$out")"
+fm_write_meta "$H/state/fm-waiter.meta" kind=scout spawn_gen=replacement
+PATH="$PR_FIXTURE:$PATH" FM_TEST_PR_STATE=MERGED pe "$H" reconcile >/dev/null \
+  || fail "could not reconcile obsolete watch"
+wait_for_result "$H" "$SID" || fail "obsolete dependency watch did not settle"
+RESULT=$(first_result "$H" "$SID")
+assert_grep 'waiting launch changed or retired' "$RESULT" "an old launch settles without delivery"
+assert_absent "$H/state/fm-waiter.inbox" "a replacement worker receives no obsolete dependency message"
+pass "dependency watches deliver merged and closed changes to the original waiting task only"
+
 printf 'all fm-procevent-when tests passed\n'
