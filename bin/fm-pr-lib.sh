@@ -1228,9 +1228,15 @@ github_read_required_contexts() {
 # The reported name is also what --allow-red matches. An unnamed check run is
 # grouped alone and can neither supersede nor be superseded, because unrelated
 # unnamed checks must not be treated as one.
+#
+# With a waiver array as the third argument, report uncovered= for each
+# non-green name outside that array and unused= for each waiver outside the
+# eligible names. The fourth argument allows any reported name before an
+# explicit branch update. Settled-only reads report only uncovered names.
 github_checks_not_green() {
-  local json=$1
-  printf '%s' "$json" | jq -r --argjson settled_only "${2:-false}" '
+  local json=$1 settled_only=${2:-false} waivers=${3:-null} before_update=${4:-false}
+  printf '%s' "$json" | jq -r --argjson waivers "$waivers" \
+    --argjson settled_only "$settled_only" --argjson before_update "$before_update" '
     def settled_at:
       if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
       then . else null end;
@@ -1256,7 +1262,7 @@ github_checks_not_green() {
           end
       ]
     | . as $entries
-    | (
+    | [
         ($entries[]
           | select(.kind == "status_context" and (.ok | not))
           | .name
@@ -1279,8 +1285,19 @@ github_checks_not_green() {
             )
           | .name
         )
-      )
-    | if . == "" then "(unnamed check)" else . end
+      ] as $red
+    | def display:
+        if . == "" then "(unnamed check)"
+        elif test("[[:cntrl:]]") then @json
+        else . end;
+      if $waivers == null then
+        ($red[] | if . == "" then "(unnamed check)" else . end)
+      else
+        (($red - $waivers)[] | "uncovered=" + display),
+        (if $settled_only then empty
+         elif $before_update then ($waivers - [$entries[].name])[]
+         else ($waivers - $red)[] end | "unused=" + display)
+      end
   ' 2>/dev/null || return 1
 }
 

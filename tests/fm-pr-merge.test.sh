@@ -4032,14 +4032,16 @@ test_github_behind_updates_and_rechecks_before_merge() {
 
   case_dir=$(make_case github-behind-unknown-after-waived-red)
   add_gh_mocks "$case_dir" "$old_head"
+  write_github_rollup_json "$case_dir" "$old_head" \
+    "$(check_run ci COMPLETED SUCCESS)" "$(check_run lint COMPLETED SUCCESS)"
   jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[0].conclusion = "FAILURE"' \
+  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[].conclusion = "FAILURE"' \
     "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
   jq '.mergeable = "MERGEABLE"' "$case_dir/github-view-after-update.json" \
     > "$case_dir/github-view-after-update-final.json"
   printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6186 --update-branch --allow-red ci -- --squash \
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6186 --update-branch --allow-red ci --allow-red lint -- --squash \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-behind-unknown-after-waived-red: UNKNOWN beside a waived failure should be awaited: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 6186 example/repo --squash
@@ -4115,7 +4117,66 @@ test_github_red_checks_refuse_and_allow_red_waives_named() {
     --allow-red lint \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "github-allow-red: named waiver should merge"
   assert_logged_gh_merge "$case_dir" 81 example/repo --squash
-  pass "fm-pr-merge refuses red GitHub checks and waives only a named --allow-red check"
+
+  local names red_checks url scenario
+  names=('test (3.3)' 'test (3.4)' 'test (4.0)')
+  red_checks=(
+    "$(check_run "${names[0]}" COMPLETED FAILURE)"
+    "$(check_run "${names[1]}" COMPLETED FAILURE)"
+    "$(check_run "${names[2]}" COMPLETED FAILURE)"
+  )
+  url=https://github.com/example/repo/pull/8120
+  case_dir=$(make_case github-allow-red-multiple)
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" "${red_checks[@]}" "$(check_run docs COMPLETED SUCCESS)"
+  run_pr_merge "$case_dir" task-x1 "$url" \
+    --allow-red "${names[0]}" --allow-red "${names[1]}" --allow-red "${names[2]}" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-multiple: exact waivers should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 8120 example/repo --squash
+  assert_grep "merge_waived_red={\"url\":\"$url\",\"head\":\"$head\",\"checks\":[\"${names[0]}\",\"${names[1]}\",\"${names[2]}\"]}" \
+    "$case_dir/state/task-x1.meta" "github-allow-red-multiple: metadata did not record every waiver"
+
+  for scenario in uncovered missing green required; do
+    case_dir=$(make_case "github-allow-red-$scenario")
+    add_gh_mocks "$case_dir" "$head"
+    case "$scenario" in
+      uncovered)
+        write_github_rollup_json "$case_dir" "$head" "${red_checks[@]}" "$(check_run lint COMPLETED FAILURE)"
+        ;;
+      missing)
+        write_github_rollup_json "$case_dir" "$head" \
+          "${red_checks[@]:0:2}"
+        ;;
+      green)
+        write_github_rollup_json "$case_dir" "$head" \
+          "${red_checks[@]:0:2}" "$(check_run "${names[2]}" COMPLETED SUCCESS)"
+        ;;
+      required)
+        write_github_rollup_json "$case_dir" "$head" "${red_checks[@]}"
+        write_github_required "$case_dir" classic:required
+        ;;
+    esac
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" \
+      --allow-red "${names[0]}" --allow-red "${names[1]}" --allow-red "${names[2]}" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "github-allow-red-$scenario: the merge must refuse"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "github-allow-red-$scenario: gh pr merge ran"
+    assert_no_grep 'merge_waived_red=' "$case_dir/state/task-x1.meta" \
+      "github-allow-red-$scenario: a refused waiver was recorded as accepted"
+    case "$scenario" in
+      uncovered) assert_grep "check 'lint' is not green" "$case_dir/stderr" "github-allow-red-uncovered: missing error" ;;
+      required) assert_grep "required check 'required' has not reported" "$case_dir/stderr" "github-allow-red-required: missing error" ;;
+      *)
+        assert_grep "check '${names[2]}' is absent or green at head $head" "$case_dir/stderr" \
+          "github-allow-red-$scenario: missing error"
+        ;;
+    esac
+  done
+  pass "fm-pr-merge only waives the exact set of named non-green checks and records all accepted waivers"
 }
 
 # A draft cannot be merged, and neither can a pull request whose draft state the
@@ -4415,12 +4476,13 @@ test_allow_red_is_refused_while_away() {
   case_dir=$(make_case github-allow-red-away-after-view)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
-  write_github_red_json "$case_dir" "$head" lint
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run lint COMPLETED FAILURE)" "$(check_run unit COMPLETED FAILURE)"
   write_away_record "$case_dir" --words 'merge task-x1 when green'
   mv "$case_dir/state/.afk-contract" "$case_dir/away-record-after-view"
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/82 \
-    --allow-red lint \
+    --allow-red lint --allow-red unit \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
@@ -4454,7 +4516,7 @@ test_quiet_record_keeps_merges_attended() {
   pass "fm-pr-merge keeps a quiet-mode home's merges attended, the named red-check waiver included"
 }
 
-test_allow_red_requires_one_separate_name() {
+test_allow_red_requires_distinct_separate_names() {
   local case_dir rc head
   head=afafafafafafafafafafafafafafafafafafafaf
 
@@ -4477,13 +4539,15 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+  assert_grep '--allow-red repeats check name lint' "$case_dir/stderr" \
+    "github-allow-red-duplicate: the repeated name was not reported"
+  pass "fm-pr-merge requires each red-check waiver to use a distinct separate name"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -5524,7 +5588,7 @@ test_undated_runs_never_supersede
 test_allow_red_still_waives_only_the_current_failure
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
-test_allow_red_requires_one_separate_name
+test_allow_red_requires_distinct_separate_names
 test_away_record_permits_any_green_merge_under_away_authority
 test_away_branch_actor_merges_green_under_the_record
 test_away_branch_refuses_when_record_archived_during_preflight
