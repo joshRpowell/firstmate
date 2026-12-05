@@ -5116,8 +5116,10 @@ EOF
       continue
     fi
     # Review parking deliberately stops the worker; its tick owns readiness
-    # changes and relaunch, so pane churn must not generate idle wakes.
-    if [ -f "$STATE/$task.review-park" ]; then
+    # changes and relaunch, so pane churn must not generate idle wakes. A lane
+    # that declared a wait still reaches handle_paused_stale, which absorbs a
+    # confirmed park and rechecks the wait while the park is still pending.
+    if [ -f "$STATE/$task.review-park" ] && ! status_is_paused_or_captain_held "$last"; then
       continue
     fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
